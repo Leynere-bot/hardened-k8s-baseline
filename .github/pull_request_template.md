@@ -8,7 +8,7 @@
 
 ## Checks
 
-<!-- Paste the end of the `task ci` output, or say which check was skipped and why. -->
+<!-- The evidence. Paste the end of the `task ci` output, or say which check was skipped and why. For anything else you claim: the command, the commit and the result, then what was not checked. A run on a real server or cluster gets its page in docs/evidence/. -->
 
 ## Checklist
 

@@ -42,6 +42,7 @@ hardened-k8s-baseline/
 ├── .github/workflows/
 ├── docs/
 │   ├── adr/
+│   ├── evidence/             # what was tried for real, one page for each run
 │   └── runbooks/             # recovery, incident, break-glass, token rotation, re-anchor, signing key loss
 ├── .mise.toml                # pinned tool versions
 ├── Taskfile.yml              # the same commands locally and in CI
