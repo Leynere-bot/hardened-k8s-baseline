@@ -58,10 +58,10 @@ Also at the root: `AGENTS.md` (instructions for coding agents; `CLAUDE.md` point
 
 1. Install [mise](https://mise.jdx.dev/).
 2. Activate mise in your shell, so that `task` and the tools the git hooks call are on your `PATH`: add `eval "$(mise activate bash)"` (or `zsh`, `fish`) to your shell's rc file, or put mise's shims directory on your `PATH` for non-interactive shells and git clients. Without it, prefix the commands below with `mise exec --`, for example `mise exec -- task setup`, and the git hooks fail with `command not found`.
-3. Run `mise install` to install the tool versions pinned in [`.mise.toml`](.mise.toml).
+3. In the clone, run `mise trust`, since an activated mise refuses a `.mise.toml` that is not trusted, then `mise install` to install the tool versions pinned in [`.mise.toml`](.mise.toml).
 4. Run `task setup` to install the tools and the git hooks.
 5. Maintainer only: create `.forbidden-values` at the repository root, one value per line (a line starting with `#` is a comment; nothing may follow a value, and the hook refuses every commit while a line holds a `#` or whitespace after a value): the VPS IP, the OVH service name, the account IDs and the personal email. Save it as plain UTF-8 text (a BOM and CRLF endings are fine): in Windows PowerShell 5.1, `>` and `Out-File` write UTF-16, which the hook refuses, so use `Set-Content -Encoding UTF8`. Git ignores it, and the `forbidden-values` hook refuses a commit whose file names or contents hold one of them, without printing the value. Create it in the main checkout only: in a linked worktree (`git worktree add`), the hook reads the main checkout's list.
-6. Run `task ci` to run every pull request check locally.
+6. Run `task ci` to run every pull request check locally. The Renovate check may print `WARN: RE2 not usable` and a stack trace: it has still passed if it ends with `Config validated successfully`.
 7. Run `task --list` to see the other tasks. `test`, `plan`, `apply`, `merge` and `check-state` fail until the issue named in their description implements them.
 
 ## Updates
