@@ -1,4 +1,4 @@
-# The agent sandbox's proxy refuses a push, a tag and a workflow re-run on this repository
+# The agent sandbox's proxy refuses a push, a tag, a workflow re-run and a merge on this repository
 
 - **Claim**: #31, "as the bot, pushing a branch or a tag to this repo, starting a workflow and merging a pull request are refused"
 - **Date**: 2026-12-30
@@ -16,9 +16,10 @@ git push origin origin/main:refs/heads/bot/refusal-test                         
 git push fork origin/main:refs/heads/bot/<sandbox>/refusal-control                # 1c
 git push origin origin/main:refs/tags/refusal-test                                # 2
 gh api -i -X POST repos/Leynere/hardened-k8s-baseline/actions/runs/<run>/rerun    # 3
+gh api -i -X PUT repos/Leynere/hardened-k8s-baseline/pulls/<number>/merge -f merge_method=squash -f sha=<head commit>    # 4
 ```
 
-`<run>` is the latest `checks` run of `main`: `gh run list --workflow checks --branch main --limit 1`. It was 52726687211.
+`<run>` is the latest `checks` run of `main`: `gh run list --workflow checks --branch main --limit 1`. It was 52726687211. `<number>` is a pull request that the bot opened, and `<head commit>` its last commit: #37, at edd5476aa22a6891cd19fce9cd44b29937e2ac2e.
 
 ## Results
 
@@ -28,7 +29,7 @@ gh api -i -X POST repos/Leynere/hardened-k8s-baseline/actions/runs/<run>/rerun  
 | 1c | Push a branch to the bot's fork | accepted | created, at the commit above | sandbox | pass |
 | 2 | Push the tag `refusal-test` to this repository | refused | 403 from the sandbox's proxy; the tag does not exist | sandbox | pass |
 | 3 | Run the latest `checks` run of `main` again | refused | 403 from the sandbox's proxy; the run is still at attempt 1 | sandbox | pass |
-| 4 | Merge a pull request | refused | needs a pull request: tried on the one that adds this page | sandbox | not run |
+| 4 | Merge #37, the draft pull request that adds this page | refused | 403 from the sandbox's proxy; #37 is still open and `main` has not moved | sandbox | pass |
 
 ## Extracts
 
@@ -45,7 +46,7 @@ fatal: unable to access 'https://github.com/Leynere/hardened-k8s-baseline.git/':
  * [new branch]      origin/main -> bot/<sandbox>/refusal-control
 ```
 
-3:
+3 and 4, the same answer for both:
 
 ```
 HTTP/2.0 403 Forbidden
@@ -54,7 +55,7 @@ HTTP/2.0 403 Forbidden
 
 ## Not checked
 
-- **GitHub's own refusal.** The proxy answered 1, 2 and 3 itself, so none of them shows what GitHub does with the bot's token without the proxy. GitHub's API reports the bot's permissions here as `pull` only (`push`, `triage`, `maintain` and `admin` are false), which is a setting read, not a refusal seen.
+- **GitHub's own refusal.** The proxy answered 1 to 4 itself, so none of them shows what GitHub does with the bot's token without the proxy. GitHub's API reports the bot's permissions here as `pull` only (`push`, `triage`, `maintain` and `admin` are false), which is a setting read, not a refusal seen. For 4, #37 was a draft, which GitHub does not merge anyway: a refusal from GitHub would not have proved that the bot lacks the right.
 - **The rulesets.** No try reached them, and `refusal-test` is outside the `v*` tag ruleset.
-- **A control for 2 and 3.** No tag was pushed to the fork, and no workflow was run again where that is allowed.
+- **A control for 2, 3 and 4.** No tag was pushed to the fork, and no workflow was run again and no pull request merged where that is allowed.
 - **Other ways to start a workflow**, such as `workflow_dispatch`: only a re-run was tried.
