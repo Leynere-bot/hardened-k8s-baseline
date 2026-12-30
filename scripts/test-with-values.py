@@ -41,6 +41,9 @@ BEGIN, END = "\x1b[200~", "\x1b[201~"  # what a terminal puts around a paste
 BRACKETS_ON, BRACKETS_OFF = "\x1b[?2004h", "\x1b[?2004l"  # what asks it to
 ENTER = "\r"  # a terminal sends this for Enter, and for each line end of a paste
 
+Step = str | float | signal.Signals  # what to send, how long to wait, or what to kill the prompt with
+Result = tuple[str, list[str], str]  # the name of a case, what is wrong, and the screen
+
 STAND_IN = """#!/usr/bin/env python3
 import json, os, pathlib, select, sys
 prefixes = ("AWS_", "CLOUDFLARE_", "CF_", "TF_", "TG_", "TERRAGRUNT_")
@@ -119,7 +122,7 @@ class Session:
             raise TimeoutError(f"still waiting after {LIMIT} s")
         if readable:
             self.screen += os.read(self.master, 65536).decode(errors="replace")
-        elif writable:
+        else:
             data = data[os.write(self.master, data[:1024]) :]
         return data
 
@@ -152,7 +155,7 @@ class Session:
         os.close(self.master)
 
 
-def attempt(session: Session, command: str, steps: list) -> list[str]:
+def attempt(session: Session, command: str, steps: list[Step]) -> list[str]:
     """Runs one case, and says what is wrong with what does not depend on it."""
     session.wait("READY> ")
     session.send("stty -g >$HOME/before" + ENTER)
@@ -189,7 +192,7 @@ def attempt(session: Session, command: str, steps: list) -> list[str]:
     return wrong
 
 
-def case(name: str, steps: list, says: str, runs: list[str] | None = None, command: str = "task apply STACK=tunnel") -> tuple[str, list[str], str]:
+def case(name: str, steps: list[Step], says: str, runs: list[str] | None = None, command: str = "task apply STACK=tunnel") -> Result:
     with tempfile.TemporaryDirectory() as temporary:
         session = Session(Path(temporary))
         try:
@@ -221,7 +224,7 @@ def case(name: str, steps: list, says: str, runs: list[str] | None = None, comma
         return name, wrong, session.screen
 
 
-def refuses(name: str, args: list[str], says: str) -> tuple[str, list[str], str]:
+def refuses(name: str, args: list[str], says: str) -> Result:
     """A call that must stop before the prompt, here without a terminal."""
     done = subprocess.run(
         [sys.executable, "-I", str(REPO / "scripts" / "with-values.py"), *args],
@@ -231,7 +234,7 @@ def refuses(name: str, args: list[str], says: str) -> tuple[str, list[str], str]
     return name, [] if ok else [f"exit {done.returncode}"], done.stdout + done.stderr
 
 
-def host_names(name: str) -> tuple[str, list[str], str]:
+def host_names(name: str) -> Result:
     """What the prompt makes of host names, without a terminal."""
     wrong = []
     good = ["ssh.example.net", "a.b", "k8s-api.my-domain.dev", "xn--bcher-kva.example.net", "notexample.com", "example.com.net"]
@@ -253,7 +256,7 @@ def host_names(name: str) -> tuple[str, list[str], str]:
     return name, wrong, ""
 
 
-def brackets_first(name: str) -> tuple[str, list[str], str]:
+def brackets_first(name: str) -> Result:
     """Looks at the terminal at the moment when bracketed paste is turned off."""
     master, slave = pty.openpty()
     ask, silent = PROMPT["ask"], {}
@@ -317,7 +320,7 @@ CASES = [
     (case, "Ctrl+D", [CUT, 0.2, "\x04"], "exit status 130"),
     (case, "Ctrl+Z", [CUT, 0.2, "\x1a"], "exit status 130"),
     (case, "Ctrl+\\", [CUT, 0.2, "\x1c"], "exit status 130"),
-    *((case, f"{one.name}", [CUT, 0.3, one, LEFT], f"exit status {128 + one}") for one in SIGNALS),
+    *((case, one.name, [CUT, 0.3, one, LEFT], f"exit status {128 + one}") for one in SIGNALS),
     *((case, f"{one.name} during the clean-up", [PASTE + ENTER + ENTER, 0.4, one, LEFT], f"exit status {128 + one}") for one in SIGNALS),
     # Bracketed paste. Every case above is a paste without markers.
     (case, "markers: success", [BEGIN + PASTE + END, 0.2, ENTER + ENTER], "7 values read", APPLY),
