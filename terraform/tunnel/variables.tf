@@ -3,7 +3,12 @@ variable "account_id" {
   type        = string
 }
 
-variable "hostnames" {
-  description = "Names that reach the server, from root.hcl"
-  type        = object({ ssh = string, api = string })
+variable "ssh_hostname" {
+  description = "Name of the server's SSH, never in clear in the repository"
+  type        = string
+}
+
+variable "api_hostname" {
+  description = "Name of the Kubernetes API, never in clear in the repository"
+  type        = string
 }

@@ -12,8 +12,8 @@ resource "cloudflare_zero_trust_tunnel_cloudflared_config" "server" {
 
   config = {
     ingress = [
-      { hostname = var.hostnames.ssh, service = "ssh://localhost:22" },
-      { hostname = var.hostnames.api, service = "tcp://localhost:6443" },
+      { hostname = var.ssh_hostname, service = "ssh://localhost:22" },
+      { hostname = var.api_hostname, service = "tcp://localhost:6443" },
       # Anything else. Cloudflare requires this last rule.
       { service = "http_status:404" },
     ]

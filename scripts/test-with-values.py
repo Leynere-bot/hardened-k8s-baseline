@@ -8,7 +8,7 @@ time limit.
 
 Whatever the way out, no value may be on the screen, in the shell, in its
 history, in a file, in an argument or in the answer to the question, and the
-terminal must be back in its usual mode.
+terminal must be back in its usual mode, with bracketed paste off.
 """
 import fcntl
 import json
@@ -30,9 +30,14 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 MARK = "inv" + secrets.token_hex(6)  # in every invented value, and nowhere else
-NAMES = runpy.run_path(str(REPO / "scripts" / "with-values.py"))["VALUES"]["tunnel"]
+PROMPT = runpy.run_path(str(REPO / "scripts" / "with-values.py"))
+NAMES = PROMPT["VALUES"]["tunnel"]
 GOOD = {name: f"{MARK}-{n}=/+" for n, name in enumerate(NAMES)}
-LIMIT = 15  # seconds, for each wait
+GOOD |= {"TF_VAR_ssh_hostname": f"{MARK}-ssh.example.net", "TF_VAR_api_hostname": f"{MARK}-api.example.net"}
+LIMIT = 20  # seconds, for each wait: more than the prompt waits for an end marker
+SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
+BEGIN, END = "\x1b[200~", "\x1b[201~"  # what a terminal puts around a paste
+BRACKETS_ON, BRACKETS_OFF = "\x1b[?2004h", "\x1b[?2004l"  # what asks it to
 ENTER = "\r"  # a terminal sends this for Enter, and for each line end of a paste
 
 STAND_IN = """#!/usr/bin/env python3
@@ -129,12 +134,12 @@ class Session:
         while data:
             data = self.pump(end, data)
 
-    def terminate_prompt(self) -> None:
+    def kill_prompt(self, number: signal.Signals) -> None:
         for process in Path("/proc").glob("[0-9]*"):
             try:
                 command = (process / "cmdline").read_bytes().split(b"\0")
                 if b"scripts/with-values.py" in command and (process / "cwd").resolve() == self.repo.resolve():
-                    os.kill(int(process.name), signal.SIGTERM)
+                    os.kill(int(process.name), number)
                     return
             except OSError:
                 continue
@@ -157,8 +162,8 @@ def attempt(session: Session, command: str, steps: list) -> list[str]:
     for step in steps:
         if isinstance(step, float):
             time.sleep(step)
-        elif step == "SIGTERM":
-            session.terminate_prompt()
+        elif isinstance(step, signal.Signals):
+            session.kill_prompt(step)
         else:
             session.send(step)
     session.wait("READY> ")
@@ -188,6 +193,13 @@ def case(name: str, steps: list, says: str, runs: list[str] | None = None, comma
         session = Session(Path(temporary))
         try:
             wrong = attempt(session, command, steps)
+            # On before the paste is asked for, and off before anything else is said.
+            _, on, after = session.screen.partition(BRACKETS_ON)
+            asked, off, after = after.partition(BRACKETS_OFF)
+            if not (on and off and "Paste them" in asked) or "Nothing was run" in asked or "values read" in asked:
+                wrong.append("bracketed paste was not turned on, then off")
+            if BRACKETS_ON in after:
+                wrong.append("bracketed paste was left on")
             if says not in session.screen:
                 wrong.append(f"the screen does not say {says!r}")
             if session.record.exists() != (runs is not None):
@@ -218,6 +230,47 @@ def refuses(name: str, args: list[str], says: str) -> tuple[str, list[str], str]
     return name, [] if ok else [f"exit {done.returncode}"], done.stdout + done.stderr
 
 
+def host_names(name: str) -> tuple[str, list[str], str]:
+    """What the prompt makes of host names, without a terminal."""
+    wrong = []
+    good = ["ssh.example.net", "a.b", "k8s-api.my-domain.dev", "xn--bcher-kva.example.net", "notexample.com", "example.com.net"]
+    bad = ["localhost", "", "ssh..net", ".example.net", "ssh.example.net.", "-ssh.example.net", "ssh-.example.net", "SSH.example.net",
+           "*.example.net", "ssh_1.example.net", "203.0.113.10", "https://ssh.example.net", "ssh.example.net:22", "ssh.example.net/x",
+           "a" * 64 + ".example.net", "a." * 130 + "net", "example.com", "ssh.example.com", "a.ssh.example.com"]
+    for value in good + bad:
+        for host in ("TF_VAR_ssh_hostname", "TF_VAR_api_hostname"):
+            paste = "\n".join(f"{n}={v}" for n, v in (GOOD | {host: value}).items())
+            try:
+                PROMPT["parse"](paste.encode(), NAMES)
+                passes, said = True, ""
+            except PROMPT["Stop"] as stop:
+                passes, said = False, str(stop)
+            if passes != (value in good):
+                wrong.append(f"{host}={value} {'passes' if passes else 'is refused'}")
+            if value and value in said:
+                wrong.append(f"the refusal shows {value}")
+    return name, wrong, ""
+
+
+def brackets_first(name: str) -> tuple[str, list[str], str]:
+    """Looks at the terminal at the moment when bracketed paste is turned off."""
+    master, slave = pty.openpty()
+    ask, silent = PROMPT["ask"], {}
+
+    def spy(fd: int, sequence: bytes) -> None:
+        silent[sequence.decode()] = not termios.tcgetattr(fd)[3] & termios.ECHO
+        if sequence.decode() == BRACKETS_ON:
+            os.write(master, (PASTE + ENTER + ENTER).encode())
+
+    ask.__globals__.update(set_brackets=spy, say=lambda text: None)
+    try:
+        ask(slave, "tunnel", NAMES)
+    finally:
+        os.close(master)
+        os.close(slave)
+    return name, [] if silent == {BRACKETS_ON: True, BRACKETS_OFF: True} else [f"the terminal is silent: {silent}"], ""
+
+
 # What is left of a paste, once the prompt is over: a line that would answer
 # Terraform's question, one the shell would run, and a piece without a line end.
 LEFT = f"yes{ENTER}echo LEFT{ENTER}{MARK}-LEFT"
@@ -229,14 +282,14 @@ APPLY = ["apply"]
 
 CASES = [
     # Success.
-    (case, "success: a last line without a line end", [PASTE, 0.2, ENTER + ENTER], "5 values read", APPLY),
-    (case, "success: a last line with its line end", [PASTE + ENTER, 0.2, ENTER], "5 values read", APPLY),
-    (case, "success: one Enter too many", [PASTE + ENTER, 0.2, ENTER, 0.2, ENTER], "5 values read", APPLY),
-    (case, "success: Windows line ends", [PASTE.replace(ENTER, "\r\n"), 0.2, ENTER + ENTER], "5 values read", APPLY),
-    (case, "success: a paste that comes in two pieces", [CUT, 0.3, PASTE[-12:], ENTER + ENTER], "5 values read", APPLY),
+    (case, "success: a last line without a line end", [PASTE, 0.2, ENTER + ENTER], "7 values read", APPLY),
+    (case, "success: a last line with its line end", [PASTE + ENTER, 0.2, ENTER], "7 values read", APPLY),
+    (case, "success: one Enter too many", [PASTE + ENTER, 0.2, ENTER, 0.2, ENTER], "7 values read", APPLY),
+    (case, "success: Windows line ends", [PASTE.replace(ENTER, "\r\n"), 0.2, ENTER + ENTER], "7 values read", APPLY),
+    (case, "success: a paste that comes in two pieces", [CUT, 0.3, PASTE[-12:], ENTER + ENTER], "7 values read", APPLY),
     # Refused, with a last line without a line end.
     (case, "refused line", [BAD_LINE, 0.2, ENTER + ENTER], "refused: line 3 does not"),
-    (case, "too many lines", [TOO_MANY, 0.2, ENTER + ENTER], "refused: too many lines, 6 instead of 5"),
+    (case, "too many lines", [TOO_MANY, 0.2, ENTER + ENTER], "refused: too many lines, 8 instead of 7"),
     (case, "a missing value", [lines({n: GOOD[n] for n in NAMES[1:]}), ENTER + ENTER], f"refused: missing {NAMES[0]}"),
     (case, "a value given twice", [PASTE.replace(NAMES[1], NAMES[0]), ENTER + ENTER], "a second time"),
     (case, "an empty value", [PASTE.replace(GOOD[NAMES[0]], ""), ENTER + ENTER], "refused: the value on line 1"),
@@ -255,11 +308,30 @@ CASES = [
     (case, "Ctrl+D", [CUT, 0.2, "\x04"], "exit status 130"),
     (case, "Ctrl+Z", [CUT, 0.2, "\x1a"], "exit status 130"),
     (case, "Ctrl+\\", [CUT, 0.2, "\x1c"], "exit status 130"),
-    (case, "a prompt that is killed", [CUT, 0.3, "SIGTERM", LEFT], "exit status 143"),
-    (case, "a prompt that is killed while it cleans up", [PASTE + ENTER + ENTER, 0.4, "SIGTERM", LEFT], "exit status 143"),
+    *((case, f"{one.name}", [CUT, 0.3, one, LEFT], f"exit status {128 + one}") for one in SIGNALS),
+    *((case, f"{one.name} during the clean-up", [PASTE + ENTER + ENTER, 0.4, one, LEFT], f"exit status {128 + one}") for one in SIGNALS),
+    # Bracketed paste. Every case above is a paste without markers.
+    (case, "markers: success", [BEGIN + PASTE + END, 0.2, ENTER + ENTER], "7 values read", APPLY),
+    (case, "markers: success, with a last line end", [BEGIN + PASTE + ENTER + END, 0.2, ENTER], "7 values read", APPLY),
+    (case, "markers: each one cut between two reads",
+     [BEGIN[:4], 0.3, BEGIN[4:] + PASTE + END[:2], 0.3, END[2:], 0.3, ENTER + ENTER], "7 values read", APPLY),
+    (case, "markers: refused line", [BEGIN + BAD_LINE + END, 0.2, ENTER + ENTER], "refused: line 3 does not"),
+    # The paste stops for longer than the prompt waits after a paste without markers.
+    (case, "markers: Ctrl+C, a pause, then the rest", [BEGIN + CUT + "\x03", 2.5, LEFT + END], "exit status 130"),
+    (case, "markers: the same, with a begin marker cut in two", [BEGIN[:4], 0.3, BEGIN[4:] + CUT + "\x03", 2.5, LEFT + END], "exit status 130"),
+    (case, "markers: too much text, a pause, then the rest", [BEGIN + f"{MARK}LEFT" * 2000, 2.5, LEFT + END], "refused: too much text"),
+    (case, "markers: an empty line, a pause, then the rest", [BEGIN + PASTE + ENTER + ENTER, 2.5, LEFT + END], "refused: there is text after"),
+    (case, "markers: SIGTERM, a pause, then the rest", [BEGIN + CUT, 0.3, signal.SIGTERM, 2.5, LEFT + END], "exit status 143"),
+    (case, "markers: an end marker that never comes", [BEGIN + CUT + "\x03"], "exit status 130"),
+    (case, "markers: success, but the end marker never comes", [BEGIN + PASTE + ENTER + ENTER], "refused: the end of the paste"),
+    (brackets_first, "markers: off before the terminal is given back"),
+    # Host names.
+    (case, "a host name in example.com", [PASTE.replace("example.net", "example.com"), ENTER + ENTER], "TF_VAR_ssh_hostname is an example"),
+    (case, "the same host name twice", [PASTE.replace("-api.", "-ssh."), ENTER + ENTER], "are the same"),
+    (host_names, "host names: which ones pass"),
     # The other tasks.
-    (case, "task plan takes no lock", [PASTE + ENTER + ENTER], "5 values read", ["plan", "-lock=false"], "task plan STACK=tunnel"),
-    (case, "task tf passes its command on", [PASTE + ENTER + ENTER], "5 values read",
+    (case, "task plan takes no lock", [PASTE + ENTER + ENTER], "7 values read", ["plan", "-lock=false"], "task plan STACK=tunnel"),
+    (case, "task tf passes its command on", [PASTE + ENTER + ENTER], "7 values read",
      ["state", "show", 'a["b c"]'], "task tf STACK=tunnel -- state show 'a[\"b c\"]'"),
     # Without a prompt.
     (refuses, "a stack that does not exist", ["../tunnel", "plan"], "no such stack"),

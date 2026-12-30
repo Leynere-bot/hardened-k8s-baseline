@@ -7,6 +7,7 @@ run "apply" {
     zone_id      = "invented-zone"
     tunnel_id    = "invented-tunnel"
     access_email = "maintainer@example.net"
-    hostnames    = { ssh = "ssh.example.net", api = "api.example.net" }
+    ssh_hostname = "ssh.example.net"
+    api_hostname = "api.example.net"
   }
 }

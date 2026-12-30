@@ -1,10 +1,14 @@
+# The key is the name itself. A new name then gets a new application and a new
+# record, and the old record goes before the old application. With another key,
+# Terraform would move the application to the new name while the old one is still
+# published, without Access.
 resource "cloudflare_zero_trust_access_application" "server" {
-  for_each = var.hostnames
+  for_each = toset([var.ssh_hostname, var.api_hostname])
 
   zone_id          = var.zone_id
-  name             = each.value
+  name             = each.key
   type             = "self_hosted"
-  domain           = each.value
+  domain           = each.key
   session_duration = "24h"
 
   policies = [{

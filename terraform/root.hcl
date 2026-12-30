@@ -34,12 +34,3 @@ generate "backend" {
     }
   EOF
 }
-
-# The names that reach the server. The tunnel stack routes them, and the
-# cloudflare stack puts Access in front of them, so both read them here.
-inputs = {
-  hostnames = {
-    ssh = "ssh.example.com"
-    api = "k8s-api.example.com"
-  }
-}

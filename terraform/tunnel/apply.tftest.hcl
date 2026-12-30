@@ -4,7 +4,8 @@ mock_provider "cloudflare" {}
 
 run "apply" {
   variables {
-    account_id = "invented-account"
-    hostnames  = { ssh = "ssh.example.net", api = "api.example.net" }
+    account_id   = "invented-account"
+    ssh_hostname = "ssh.example.net"
+    api_hostname = "api.example.net"
   }
 }

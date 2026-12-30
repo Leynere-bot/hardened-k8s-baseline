@@ -46,9 +46,12 @@ def run(folder: Path, *command: str) -> str:
 
 
 def set_only(value: object) -> object:
-    """The value without what is null or empty, at any depth."""
+    """The value without what is null or an empty list, at any depth.
+
+    An empty object stays: in a rule of Access, everyone = {} lets everyone in.
+    """
     if isinstance(value, dict):
-        return {k: v for k, v in ((k, set_only(v)) for k, v in value.items()) if v not in (None, [], {})}
+        return {k: v for k, v in ((k, set_only(v)) for k, v in value.items()) if v not in (None, [])}
     if isinstance(value, list):
         return [set_only(v) for v in value]
     return value
@@ -95,8 +98,6 @@ def test_terragrunt(terraform: Path, stacks: list[Path]) -> None:
     with ThreadPoolExecutor() as pool:
         rendered = pool.map(lambda folder: run(folder, "terragrunt", "render", "--json"), folders)
     configs = {folder: json.loads(text) for folder, text in zip(folders, rendered)}
-    names = [configs[stack]["inputs"]["hostnames"] for stack in stacks]
-    check("every stack gets the same names", names, [names[0]] * len(stacks))
     for folder, config in configs.items():
         backend = config["generate"]["backend"]["contents"]
         settings = dict(re.findall(r"(?m)^\s*(\w+)\s*=\s*(.+?)\s*$", backend))
@@ -105,6 +106,7 @@ def test_terragrunt(terraform: Path, stacks: list[Path]) -> None:
         check(f"{folder.name}: its state has its own key", settings.get("key"), f'"{folder.name}/terraform.tfstate"')
         check(f"{folder.name}: an apply takes a lock", settings.get("use_lockfile"), "true")
         check(f"{folder.name}: the bucket's address is in no file", "endpoint" in backend or "://" in backend, False)
+        check(f"{folder.name}: no value comes from a file", config.get("inputs") or {}, {})
 
 
 def test_inputs(stacks: list[Path]) -> None:
@@ -113,7 +115,7 @@ def test_inputs(stacks: list[Path]) -> None:
     for stack in stacks:
         asked = {name.removeprefix("TF_VAR_") for name in prompt.get(stack.name, []) if name.startswith("TF_VAR_")}
         declared = set(re.findall(r'(?m)^variable "(\w+)"', code(stack.glob("*.tf"))))
-        check(f"{stack.name}: the prompt asks for each variable that root.hcl does not give", asked, declared - {"hostnames"})
+        check(f"{stack.name}: the prompt asks for each variable", asked, declared)
 
 
 def test_tunnel(resources: list[dict]) -> None:
@@ -129,6 +131,12 @@ def test_tunnel(resources: list[dict]) -> None:
     check("tunnel: the SSH and API routes, and no other", routes, [{"ingress": expected}])
 
 
+def test_comparison() -> None:
+    for rule in ("everyone", "any_valid_service_token", "certificate"):
+        policy = {"include": [{"email": {"email": "a"}, rule: {}, "geo": None}], "exclude": []}
+        check(f"the comparison sees {rule} in a rule", set_only(policy), {"include": [{"email": {"email": "a"}, rule: {}}]})
+
+
 def test_cloudflare(resources: list[dict], routed: set[str]) -> None:
     kinds = {(one["mode"], one["type"]) for one in resources}
     check("cloudflare: nothing but DNS records and Access applications", kinds, {("managed", APP), ("managed", DNS)})
@@ -138,6 +146,11 @@ def test_cloudflare(resources: list[dict], routed: set[str]) -> None:
     check("cloudflare: every name in the DNS is behind Access", {one["name"] for one in records} - behind_access, set())
     check("cloudflare: every name that the tunnel routes is behind Access", routed - behind_access, set())
     check("cloudflare: every name that the tunnel routes is in the DNS", routed, {one["name"] for one in records})
+    keys = [(one.get("index"), one["values"].get("domain", one["values"]["name"])) for one in resources]
+    check("cloudflare: the key of each resource is its name", [key for key, _ in keys], [name for _, name in keys])
+    # Terraform removes what depends on a resource before the resource.
+    needs = [one.get("depends_on", []) for one in resources if one["type"] == DNS]
+    check("cloudflare: a record goes before its application", needs, [[f"{APP}.server"]] * len(records))
     for one in records:
         target = (one["type"], one["content"], one["proxied"])
         check(f"cloudflare: {one['name']} goes to the tunnel", target, ("CNAME", "invented-tunnel.cfargotunnel.com", True))
@@ -170,6 +183,7 @@ def main() -> None:
         found = re.findall(r"tunnel_secret|cloudflared_token", code(files))
         check("nothing sets the tunnel's secret or reads its token", found, [])
         test_inputs(stacks)
+        test_comparison()
         with ThreadPoolExecutor() as pool:
             states = dict(zip((stack.name for stack in stacks), pool.map(apply, stacks)))
         test_tunnel(states["tunnel"])
