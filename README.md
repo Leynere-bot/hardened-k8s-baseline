@@ -21,7 +21,7 @@ The target layout, from [`docs/plan.md`](docs/plan.md#target-layout), changed by
 ```
 hardened-k8s-baseline/
 ├── terraform/                # instance: my OVH and Cloudflare deployment
-│   ├── root.hcl              # Terragrunt: R2 backend, provider versions
+│   ├── root.hcl              # Terragrunt: R2 backend, names that reach the server
 │   ├── tunnel/               # named tunnel and its routes (from my machine only, state in the local-only bucket)
 │   ├── vps-config/           # OVH network firewall (CI from S7, #7)
 │   ├── cloudflare/           # DNS, WAF, Access (CI from S7, #7)
@@ -50,7 +50,7 @@ hardened-k8s-baseline/
 └── CONTRIBUTING.md
 ```
 
-Also at the root: `AGENTS.md` (instructions for coding agents; `CLAUDE.md` points to it), `.gitleaks.toml`, `.pre-commit-config.yaml`, `renovate.json5`, and `scripts/` for the hook scripts and their tests.
+Also at the root: `AGENTS.md` (instructions for coding agents; `CLAUDE.md` points to it), `.gitleaks.toml`, `.pre-commit-config.yaml`, `renovate.json5`, and `scripts/` for the scripts that the hooks and the tasks call, and their tests.
 
 ## Getting started
 
@@ -60,7 +60,36 @@ Also at the root: `AGENTS.md` (instructions for coding agents; `CLAUDE.md` point
 4. Run `task setup` to install the tools and the git hooks.
 5. Maintainer only: create `.forbidden-values` at the repository root, one value per line (a line starting with `#` is a comment; nothing may follow a value, and the hook refuses every commit while a line holds a `#` or whitespace after a value): the VPS IP, the OVH service name, the account IDs and the personal email. Save it as plain UTF-8 text (a BOM and CRLF endings are fine): in Windows PowerShell 5.1, `>` and `Out-File` write UTF-16, which the hook refuses, so use `Set-Content -Encoding UTF8`. Git ignores it, and the `forbidden-values` hook refuses a commit whose file names or contents hold one of them, without printing the value. Create it in the main checkout only: in a linked worktree (`git worktree add`), the hook reads the main checkout's list.
 6. Run `task ci` to run every pull request check locally. The Renovate check may print `WARN: RE2 not usable` and a stack trace: it has still passed if it ends with `Config validated successfully`.
-7. Run `task --list` to see the other tasks. `test`, `plan`, `apply`, `merge` and `check-state` fail until the issue named in their description implements them.
+7. Run `task --list` to see the other tasks. `test`, `merge` and `check-state` fail until the issue named in their description implements them.
+
+## Plan and apply
+
+From the maintainer's machine only, on Linux, in a terminal, with the `python3` of the system.
+
+| Command | What it does |
+|---|---|
+| `task plan STACK=cloudflare` | Shows what would change. It takes no lock, so the read-only key of the `state` bucket is enough |
+| `task apply STACK=cloudflare` | Shows the same, asks, then changes it for real |
+| `task tf STACK=tunnel -- output` | Runs any other Terraform command on the stack |
+
+1. The task lists the values that the stack needs. Keep them in the password manager as notes: one for `tunnel`, and two for `cloudflare`, with the read-only token and key for `plan`, and the others for `apply`. A note has one `NAME=value` on each line, in any order, with no quotes and no empty line between them.
+2. Wait for `Paste them`, paste the note, then press Enter twice. Nothing is shown. Ctrl+C stops.
+3. When something is wrong, the task says which line, never what it holds, and nothing is run.
+
+| Value | Stack |
+|---|---|
+| `CLOUDFLARE_API_TOKEN` | Both, with a token for each: only the one of `tunnel` has a right on the tunnel |
+| `AWS_ENDPOINT_URL_S3` | Both: `https://<account ID>.r2.cloudflarestorage.com`, or the address of the bucket's jurisdiction |
+| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | Both: the R2 key of the stack's bucket, `state-local` for `tunnel` and `state` for `cloudflare` |
+| `TF_VAR_account_id` | `tunnel` |
+| `TF_VAR_zone_id`, `TF_VAR_access_email` | `cloudflare` |
+| `TF_VAR_tunnel_id` | `cloudflare`: `task tf STACK=tunnel -- output -raw tunnel_id` shows it once `tunnel` is applied |
+
+The prompt gives the values to the environment of Terraform, and puts them nowhere else: not in a file, an argument, the screen or the shell's history. What is left of a paste is thrown away until nothing has come for a second, so it reaches neither the shell nor Terraform's question. What you paste before or after the prompt is shown, as in any terminal.
+
+**Never paste the output of `plan`, `apply` or `tf` in public**: it shows IDs and the Access email. Do not save a plan (`-out`) either: the file holds the values.
+
+Apply `tunnel` first, then `cloudflare`. The names that reach the server are in [`terraform/root.hcl`](terraform/root.hcl). `task test-terraform` tests the stacks and the prompt without any account.
 
 ## Updates
 
