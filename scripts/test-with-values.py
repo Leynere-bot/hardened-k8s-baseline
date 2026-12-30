@@ -24,6 +24,7 @@ import subprocess
 import sys
 import tempfile
 import termios
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -257,15 +258,23 @@ def brackets_first(name: str) -> tuple[str, list[str], str]:
     master, slave = pty.openpty()
     ask, silent = PROMPT["ask"], {}
 
-    def spy(fd: int, sequence: bytes) -> None:
+    def note(fd: int, sequence: bytes) -> None:
         silent[sequence.decode()] = not termios.tcgetattr(fd)[3] & termios.ECHO
-        if sequence.decode() == BRACKETS_ON:
+
+    def paste(text: str) -> None:
+        if text.startswith("Paste them"):
             os.write(master, (PASTE + ENTER + ENTER).encode())
 
-    ask.__globals__.update(set_brackets=spy, say=lambda text: None)
+    ask.__globals__.update(set_brackets=note, say=paste)
+    # As a signal would: it ends the prompt whatever the mode of the terminal.
+    stop = threading.Timer(LIMIT, ask.__globals__["signals"].append, (signal.SIGTERM,))
+    stop.start()
     try:
         ask(slave, "tunnel", NAMES)
+    except PROMPT["Stop"] as error:
+        return name, [f"the prompt stopped: {error}"], ""
     finally:
+        stop.cancel()
         os.close(master)
         os.close(slave)
     return name, [] if silent == {BRACKETS_ON: True, BRACKETS_OFF: True} else [f"the terminal is silent: {silent}"], ""
