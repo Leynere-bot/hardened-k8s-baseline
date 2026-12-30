@@ -21,7 +21,7 @@ These instructions are for a sandbox that reaches neither the server, nor OVH, C
 
 ## Commands
 
-In your sandbox, run `mise trust` in the clone, then follow [Getting started](README.md#getting-started) without its step 5. In a shell where mise is not active, put `mise exec --` before each command, `git commit` included, since the hooks call the same tools.
+In your sandbox, follow [Getting started](README.md#getting-started) without its step 5. In a shell where mise is not active, put `mise exec --` before each command, `git commit` included, since the hooks call the same tools.
 
 | Command | What it does |
 |---|---|
