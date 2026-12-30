@@ -52,7 +52,7 @@ hardened-k8s-baseline/
 └── CONTRIBUTING.md
 ```
 
-Also at the root: `.gitleaks.toml`, `.pre-commit-config.yaml`, `renovate.json5`, and `scripts/` for the hook scripts and their tests.
+Also at the root: `AGENTS.md` (instructions for coding agents; `CLAUDE.md` points to it), `.gitleaks.toml`, `.pre-commit-config.yaml`, `renovate.json5`, and `scripts/` for the hook scripts and their tests.
 
 ## Getting started
 
