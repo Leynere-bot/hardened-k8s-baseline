@@ -10,7 +10,9 @@ What was tried for real, and what was seen, so that someone else can check a cla
 | A control stops its threat | The attack, tried, and its refusal | A page here, linked from the threat-to-control table (#14) |
 | The cluster can be rebuilt | A recovery test, with its duration (#13) | A page here |
 
-There is no page yet. The first ones come with the issues that build the server.
+The pages:
+
+- [2026-12-30: the agent sandbox's proxy refuses a push, a tag, a workflow re-run and a merge on this repository](2026-12-30-bot-refusals.md)
 
 ## Rules
 
