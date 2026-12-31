@@ -60,7 +60,7 @@ Also at the root: `AGENTS.md` (instructions for coding agents; `CLAUDE.md` point
 4. Run `task setup` to install the tools and the git hooks.
 5. Maintainer only: create `.forbidden-values` at the repository root, one value per line (a line starting with `#` is a comment; nothing may follow a value, and the hook refuses every commit while a line holds a `#` or whitespace after a value): the VPS IP, the OVH service name, the account IDs, the personal email and the two host names of [Plan and apply](#plan-and-apply). Save it as plain UTF-8 text (a BOM and CRLF endings are fine): in Windows PowerShell 5.1, `>` and `Out-File` write UTF-16, which the hook refuses, so use `Set-Content -Encoding UTF8`. Git ignores it, and the `forbidden-values` hook refuses a commit whose file names or contents hold one of them, without printing the value. Create it in the main checkout only: in a linked worktree (`git worktree add`), the hook reads the main checkout's list.
 6. Run `task ci` to run every pull request check locally. The Renovate check may print `WARN: RE2 not usable` and a stack trace: it has still passed if it ends with `Config validated successfully`.
-7. Run `task --list` to see the other tasks. `test`, `merge` and `check-state` fail until the issue named in their description implements them.
+7. Run `task --list` to see the other tasks. `test` and `merge` fail until the issue named in their description implements them.
 
 ## Plan and apply
 
@@ -71,6 +71,7 @@ From the maintainer's machine only, on Linux, in a terminal, with the `python3` 
 | `task plan STACK=cloudflare` | Shows what would change. It takes no lock, so the read-only key of the `state` bucket is enough |
 | `task apply STACK=cloudflare` | Shows the same, asks, then changes it for real |
 | `task tf STACK=tunnel -- output` | Runs any other Terraform command on the stack |
+| `task check-state` | Looks for a secret in each state of the `state` bucket, the ones that CI can read. The read-only key of that bucket is enough |
 
 1. The task lists the values that the stack needs. Keep them in the password manager as notes: one for `tunnel`, and two for `cloudflare`, with the read-only token and key for `plan`, and the others for `apply`. A note has one `NAME=value` on each line, in any order, with no quotes and no empty line between them.
 2. Wait for `Paste them`, paste the note, then press Enter twice. Nothing is shown. Ctrl+C stops.
@@ -88,6 +89,8 @@ From the maintainer's machine only, on Linux, in a terminal, with the `python3` 
 
 The prompt gives the values to the environment of Terraform, and puts them nowhere else: not in a file, an argument, the screen or the shell's history. What is left of a paste is thrown away until nothing has come for a second, or for up to ten when the terminal says that the paste is not over, so it reaches neither the shell nor Terraform's question. What you paste before or after the prompt is shown, as in any terminal.
 
+**Run `task check-state` after each `apply`.** It asks for `AWS_ENDPOINT_URL_S3`, `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` in the same prompt, and refuses any other line: keep them in a note of their own, with the read-only key of `state`. It keeps the states in memory only, and prints a name and a count for each one, never a match. It fails when it finds something, and when it could not check a state or found none. On a finding, replace that secret, since it has to count as leaked, then take it out of the state.
+
 **One exception, when `apply` cannot save its state.** Terraform then writes it to `errored.tfstate`, in the folder of the stack's `.terragrunt-cache` where it runs. Git ignores that file, but it holds IDs, the host names, for `cloudflare` the Access email, and for `tunnel` the server's public address once it is connected. Do not run `apply` again, and do not delete `.terragrunt-cache`: it is the only record of what was just changed. Instead:
 
 1. `task tf STACK=<stack> -- state push errored.tfstate`, as is: Terraform finds the file. If it says that the state is locked, and no other `apply` is running, run `task tf STACK=<stack> -- force-unlock <ID>` first, with the ID that it shows.
@@ -96,7 +99,7 @@ The prompt gives the values to the environment of Terraform, and puts them nowhe
 
 **Never paste the output of `plan`, `apply` or `tf` in public**: it shows IDs, the host names and the Access email, and a plan of `tunnel` can show the server's public address once the server is connected. Do not save a plan (`-out`) either: the file holds the values.
 
-Apply `tunnel` first, then `cloudflare`, to change a host name too. `task test-terraform` tests the stacks and the prompt without any account.
+Apply `tunnel` first, then `cloudflare`, to change a host name too. `task test-terraform` tests the stacks and the prompt without any account, and `task test-check-state` tests the check of the states on an invented bucket, without any account either.
 
 ## Updates
 
