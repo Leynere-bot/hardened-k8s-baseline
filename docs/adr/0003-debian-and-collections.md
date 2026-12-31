@@ -18,7 +18,7 @@ What runs on the server has to come from a signed commit. The plan copied the co
 
 - A signed commit still decides what runs: an archive that changed on Galaxy no longer has the hash of the commit.
 - Debian updates its own Ansible with the rest of the system. `devsec.hardening` 11.0.0 names Debian 13 among the systems of its `os_hardening` role.
-- With `--no-deps`, a collection that nobody pinned is never installed. `devsec.hardening` also asks for `community.mysql`, for its `mysql_hardening` role, which is not used here.
+- With `--no-deps`, a collection that nobody pinned is never installed. `devsec.hardening` also asks for `community.mysql`, for its `mysql_hardening` role, and `community.general` for `community.library_inventory_filtering_v1`, for its `opennebula` inventory plugin. Neither is used here.
 
 ## Consequences
 
