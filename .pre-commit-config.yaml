@@ -39,7 +39,8 @@ repos:
 
       - id: terragrunt-hcl-fmt
         name: terragrunt hcl fmt
-        entry: terragrunt hcl fmt --check --diff
+        # A folder name, not a path: Terragrunt ignores a path with a slash here.
+        entry: terragrunt hcl fmt --check --diff --exclude-dir collections
         language: system
         files: \.hcl$
         exclude: \.terraform\.lock\.hcl$

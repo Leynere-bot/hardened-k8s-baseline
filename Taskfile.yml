@@ -39,7 +39,7 @@ tasks:
     desc: Rewrite Terraform and Terragrunt files in their canonical format
     cmds:
       - terraform fmt -recursive terraform
-      - terragrunt hcl fmt
+      - terragrunt hcl fmt --exclude-dir collections
 
   secrets:
     desc: Scan the whole git history for secrets
