@@ -35,6 +35,8 @@ if ! diff -u --label "$hashes" --label downloaded "$hashes" - <<<"$found"; then
   echo "refused: the archives are not the ones of ansible/$hashes. Nothing was installed." >&2
   exit 1
 fi
-ansible-galaxy collection install --offline --no-deps --collections-path "$tmp/new" "$tmp"/archives/*.tar.gz
+# --force: without it, a collection that is already in the user's own folder is
+# not installed here.
+ansible-galaxy collection install --force --offline --no-deps --collections-path "$tmp/new" "$tmp"/archives/*.tar.gz
 rm -rf collections
 mv "$tmp/new" collections

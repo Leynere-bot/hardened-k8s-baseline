@@ -77,6 +77,15 @@ expect "a collection that is not in the list is gone" 1 test -e "$installed/remo
 archive two changed
 expect "a changed archive, once installed: refused" 1 collections install
 expect "the installed one stays" 0 grep -qx first "$installed/two/README.md"
+# ansible-galaxy also reads the user's own folder: it must not count what is there as installed.
+archive two first
+collections update >/dev/null 2>&1
+ansible-galaxy collection install --offline --no-deps --collections-path "$ANSIBLE_HOME/collections" \
+  "$tmp"/test-*.tar.gz >/dev/null 2>&1
+expect "the user's folder has both" 0 test -e "$ANSIBLE_HOME/collections/ansible_collections/test/one/README.md" \
+  -a -e "$ANSIBLE_HOME/collections/ansible_collections/test/two/README.md"
+expect "the same ones in the user's folder: installed" 0 collections install
+expect "both are there" 0 test -e "$installed/one/README.md" -a -e "$installed/two/README.md"
 expect "no temporary folder is left" 1 compgen -G "$ansible/.collections.*"
 
 if ((failures > 0)); then
