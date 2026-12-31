@@ -1,0 +1,12 @@
+---
+# After a change here, run `task update-collections`: it writes the new hashes
+# in requirements.sha256. Until then, nothing is installed.
+collections:
+  - name: devsec.hardening
+    version: 11.0.0
+  - name: ansible.posix
+    version: 2.2.2
+  - name: community.general
+    version: 14.1.0
+  - name: community.crypto
+    version: 3.7.0

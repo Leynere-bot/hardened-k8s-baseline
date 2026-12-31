@@ -1,0 +1,6 @@
+---
+# No download: the collections come from `task collections` only.
+offline: true
+# What `task collections` installs is not ours to lint.
+exclude_paths:
+  - ansible/collections/

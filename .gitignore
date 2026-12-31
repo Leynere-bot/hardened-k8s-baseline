@@ -30,6 +30,9 @@ kubeconfig*
 
 # Ansible
 *.retry
+# Installed by `task collections`, never committed
+ansible/collections/
+ansible/.collections.*/
 
 # Editors and OS
 .vscode/
