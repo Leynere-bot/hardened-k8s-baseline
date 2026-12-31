@@ -1,0 +1,21 @@
+---
+- name: Set up the server
+  hosts: server
+  become: true
+  tasks:
+    - name: Check that the server runs Debian 13
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.distribution == "Debian"
+          - ansible_facts.distribution_major_version == "13"
+
+    # The lookup loads the collection, and ansible.cfg makes it fail when the
+    # collection needs a newer Ansible.
+    - name: Check that every collection is there and supports this Ansible
+      ansible.builtin.assert:
+        that: lookup("community.general.collection_version", item) is not none
+      loop:
+        - devsec.hardening
+        - ansible.posix
+        - community.general
+        - community.crypto

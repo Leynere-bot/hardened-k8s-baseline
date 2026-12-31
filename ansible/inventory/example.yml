@@ -1,0 +1,6 @@
+---
+# An example, with no real value. Ansible runs on the server itself.
+server:
+  hosts:
+    node:
+      ansible_connection: local
