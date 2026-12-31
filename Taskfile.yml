@@ -38,8 +38,8 @@ tasks:
   fmt:
     desc: Rewrite Terraform and Terragrunt files in their canonical format
     cmds:
-      - terraform fmt -recursive
-      - terragrunt hcl fmt
+      - terraform fmt -recursive terraform
+      - terragrunt hcl fmt --exclude-dir collections
 
   secrets:
     desc: Scan the whole git history for secrets
@@ -62,6 +62,26 @@ tasks:
     cmds:
       - python3 -I scripts/test-check-state.py
 
+  collections:
+    desc: Install the Ansible collections, once their hashes are checked
+    cmds:
+      - bash scripts/collections.sh install
+
+  update-collections:
+    desc: Write the hashes of the Ansible collections, after a change of their versions
+    cmds:
+      - bash scripts/collections.sh update
+
+  test-collections:
+    desc: Test the install of the collections on invented ones, without the network
+    cmds:
+      - bash scripts/test-collections.sh
+
+  test-ansible:
+    desc: Run the playbook in a Debian 13 container, with Debian's Ansible (needs Docker)
+    cmds:
+      - bash scripts/test-ansible.sh
+
   zizmor:
     desc: Audit the GitHub workflows
     cmds:
@@ -82,6 +102,8 @@ tasks:
       - task: test-hooks
       - task: test-terraform
       - task: test-check-state
+      - task: test-collections
+      - task: test-ansible
       - task: zizmor
       - task: renovate-config
 

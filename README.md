@@ -16,7 +16,7 @@ See [`THREAT_MODEL.md`](THREAT_MODEL.md) for the tokens and keys behind these ru
 
 ## Layout
 
-The target layout, from [`docs/plan.md`](docs/plan.md#target-layout), changed by [ADR 0001](docs/adr/0001-bootstrap.md): the server is rebuilt by a script (`task rebuild`, #4), not by a Terraform stack, and by [ADR 0002](docs/adr/0002-order-by-hand.md): it is ordered by hand. Each directory arrives with the issue that implements it.
+The target layout, from [`docs/plan.md`](docs/plan.md#target-layout), changed by [ADR 0001](docs/adr/0001-bootstrap.md): the server is rebuilt by a script (`task rebuild`, #4), not by a Terraform stack, by [ADR 0002](docs/adr/0002-order-by-hand.md): it is ordered by hand, and by [ADR 0003](docs/adr/0003-debian-and-collections.md): the Ansible collections are not copied into the repository, only their hashes. Each directory arrives with the issue that implements it.
 
 ```
 hardened-k8s-baseline/
@@ -29,9 +29,11 @@ hardened-k8s-baseline/
 ├── ansible/
 │   ├── roles/                # base: os hardening, cloudflared, k3s, gvisor, ansible_pull
 │   ├── inventory/            # instance: my values
-│   ├── collections/          # vendored from requirements.yml, so the node only runs signed commits
+│   ├── collections/          # installed by task collections, never committed
+│   ├── test/                 # the Debian 13 image of task test-ansible
 │   ├── site.yml
-│   └── requirements.yml      # devsec.hardening and other collections, pinned
+│   ├── requirements.yml      # devsec.hardening and other collections, pinned
+│   └── requirements.sha256   # the SHA-256 of each collection's archive
 ├── bootstrap/                # dropped into /var/lib/rancher/k3s/server/manifests: Argo CD (vendored chart) and the root app
 ├── manifests/
 │   ├── base/                 # base: platform components (Kustomize), standard Kubernetes only (no k3s or Traefik resources)
@@ -50,7 +52,7 @@ hardened-k8s-baseline/
 └── CONTRIBUTING.md
 ```
 
-Also at the root: `AGENTS.md` (instructions for coding agents; `CLAUDE.md` points to it), `.gitleaks.toml`, `.pre-commit-config.yaml`, `renovate.json5`, and `scripts/` for the scripts that the hooks and the tasks call, and their tests.
+Also at the root: `AGENTS.md` (instructions for coding agents; `CLAUDE.md` points to it), `ansible.cfg`, `.ansible-lint`, `.gitleaks.toml`, `.pre-commit-config.yaml`, `renovate.json5`, and `scripts/` for the scripts that the hooks and the tasks call, and their tests.
 
 ## Getting started
 
@@ -59,7 +61,7 @@ Also at the root: `AGENTS.md` (instructions for coding agents; `CLAUDE.md` point
 3. In the clone, run `mise trust`, since an activated mise refuses a `.mise.toml` that is not trusted, then `mise install` to install the tool versions pinned in [`.mise.toml`](.mise.toml).
 4. Run `task setup` to install the tools and the git hooks.
 5. Maintainer only: create `.forbidden-values` at the repository root, one value per line (a line starting with `#` is a comment; nothing may follow a value, and the hook refuses every commit while a line holds a `#` or whitespace after a value): the VPS IP, the OVH service name, the account IDs, the personal email and the two host names of [Plan and apply](#plan-and-apply). Save it as plain UTF-8 text (a BOM and CRLF endings are fine): in Windows PowerShell 5.1, `>` and `Out-File` write UTF-16, which the hook refuses, so use `Set-Content -Encoding UTF8`. Git ignores it, and the `forbidden-values` hook refuses a commit whose file names or contents hold one of them, without printing the value. Create it in the main checkout only: in a linked worktree (`git worktree add`), the hook reads the main checkout's list.
-6. Run `task ci` to run every pull request check locally. The Renovate check may print `WARN: RE2 not usable` and a stack trace: it has still passed if it ends with `Config validated successfully`.
+6. Run `task ci` to run every pull request check locally. It needs Docker and the network, for `task test-ansible`. The Renovate check may print `WARN: RE2 not usable` and a stack trace: it has still passed if it ends with `Config validated successfully`.
 7. Run `task --list` to see the other tasks. `test` and `merge` fail until the issue named in their description implements them.
 
 ## Plan and apply
@@ -101,8 +103,23 @@ The prompt gives the values to the environment of Terraform, and puts them nowhe
 
 Apply `tunnel` first, then `cloudflare`, to change a host name too. `task test-terraform` tests the stacks and the prompt without any account, and `task test-check-state` tests the check of the states on an invented bucket, without any account either.
 
+## Ansible
+
+The server runs Debian 13, with Debian's own `ansible-core`. [ADR 0003](docs/adr/0003-debian-and-collections.md) says why, and why the hashes of the collections are committed instead of the collections.
+
+| Command | What it does |
+|---|---|
+| `task collections` | Downloads the collections of `ansible/requirements.yml`, checks their SHA-256, then installs them in `ansible/collections/` |
+| `task update-collections` | Writes the SHA-256 of each archive in `ansible/requirements.sha256`, after a change of the versions |
+| `task test-collections` | Tests that install on invented collections, without the network |
+| `task test-ansible` | Installs the collections and runs `ansible/site.yml` in a Debian 13 container. Needs Docker and the network |
+
+`task collections` installs nothing when a hash is wrong, missing or left over, and what was installed before stays. `task test-ansible` fails when a collection needs a newer Ansible than Debian's.
+
 ## Updates
 
 Renovate opens grouped pull requests once a week (GitHub Actions, container images, Terraform providers, Ansible collections, tools), only for releases at least 7 days old, and never automerges them. Security fixes are the exception: when GitHub vulnerability alerts report an advisory for a pinned dependency, Renovate's `vulnerabilityAlerts` defaults open its pull request at once, on its own, whatever the release's age, so the 7-day delay does not guard it: check that release by hand before merging. The k3s version gets its own pull request, since a bump is a cluster upgrade. The configuration is in [`renovate.json5`](renovate.json5).
+
+On a pull request of Ansible collections, run `task update-collections` on its branch and commit `ansible/requirements.sha256`: Renovate changes the versions, not the hashes. Until then, `task test-ansible` fails.
 
 After merging a tools pull request, run `task setup` again. When the ansible-core pin in `.mise.toml` changed, it also reinstalls ansible-lint, because mise does not reinstall a tool when only its options change.
