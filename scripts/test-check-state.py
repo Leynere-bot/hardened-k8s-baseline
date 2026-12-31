@@ -56,8 +56,11 @@ def chars(alphabet: str, length: int) -> str:
     return "".join(secrets.choice(alphabet) for _ in range(length))
 
 
-def state(content: str = "nothing") -> bytes:
-    """A state like the one of `cloudflare`, with MARK at its start, and a content that a case chooses."""
+def state(content: str = "nothing", field: str = "input", index_key: str = "ssh.example.net") -> bytes:
+    """A state like the one of `cloudflare`, with MARK at its start.
+
+    A case chooses a content, its field, and the key of `for_each`.
+    """
     zone, host = secrets.token_hex(16), "ssh.example.net"
     application = {
         "id": secrets.token_hex(16), "zone_id": zone, "aud": secrets.token_hex(32), "name": host, "domain": host,
@@ -72,10 +75,11 @@ def state(content: str = "nothing") -> bytes:
     return json.dumps({
         "version": 4, "terraform_version": "1.17.3", "serial": 3, "lineage": MARK, "outputs": {},
         "resources": [
-            {"mode": "managed", "type": kind, "name": "server", "instances": [{"attributes": attributes}]}
-            for kind, attributes in (
-                ("cloudflare_zero_trust_access_application", application), ("cloudflare_dns_record", record),
-                ("ovh_vps", server), ("terraform_data", {"input": content}),
+            {"mode": "managed", "type": kind, "name": "server", "instances": [{**index, "attributes": attributes}]}
+            for kind, index, attributes in (
+                ("cloudflare_zero_trust_access_application", {"index_key": index_key}, application),
+                ("cloudflare_dns_record", {"index_key": index_key}, record),
+                ("ovh_vps", {}, server), ("terraform_data", {}, {field: content}),
             )
         ],
     }, indent=2).encode()
@@ -282,9 +286,9 @@ def search_begun(_bucket: Bucket, session: object) -> None:
         time.sleep(0.05)
 
 
-def finds(name: str, key: str, number: int) -> Result:
+def finds(name: str, key: str, number: int, body: bytes = b"") -> Result:
     says = [READ, f"{MINE}: {number}", "1 state(s): 1 with findings, 0 not checked."]
-    return case(name, {MINE: Answer(state(key))}, says, 1, key=key)
+    return case(name, {MINE: Answer(body or state(key))}, says, 1, key=key)
 
 
 def ignored(name: str) -> Result:
@@ -332,6 +336,9 @@ FIRST, LAST = (f"-----{word} PRIVATE KEY-----" for word in ("BEGIN", "END"))
 PRIVATE = "\n".join([FIRST, chars(LETTERS, 64), chars(LETTERS, 64), LAST])
 CUT_PRIVATE = "-----BEGIN OPENSSH PRIVATE KEY-----"
 GITHUB = "ghp_" + chars(LETTERS, 36)
+# No vowel: gitleaks lets a random key pass when one of its stop words is in it by chance.
+RANDOM = "".join(one + chars(string.digits, 1) for one in secrets.SystemRandom().sample("BCDFGHJKLMNPQRSTVWXZ", 20))
+DIGIT_HOST = "ssh7.vornak-tilsup.test"
 
 CLEAN = Answer(state())
 READ = "3 values read."
@@ -342,6 +349,12 @@ SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGQUIT, signal.SIGKILL)
 CASES = [
     (case, "a clean state, and a lock that is left alone", {MINE: CLEAN, f"{MINE}.tflock": CLEAN},
      [READ, f"{MINE}: 0", "1 state(s) checked: no secret found."], 0),
+    (case, "a host name with a digit as index_key", {MINE: Answer(state(index_key=DIGIT_HOST))},
+     [READ, f"{MINE}: 0", "1 state(s) checked: no secret found."], 0),
+    # What the exception for that host name must not hide. Two resources have the index_key.
+    (finds, "a random key as index_key", RANDOM, 2, state(index_key=RANDOM)),
+    (finds, "a GitHub token as index_key", GITHUB, 2, state(index_key=GITHUB)),
+    (finds, "a host name with a digit as api_key", DIGIT_HOST, 1, state(DIGIT_HOST, "api_key")),
     # One key of each kind. Both searches find a whole key, and one of them the rest.
     (finds, "a whole age key", AGE, 2),
     (finds, "a cut age key", CUT_AGE, 1),
