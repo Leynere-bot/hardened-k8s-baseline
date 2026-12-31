@@ -26,6 +26,7 @@ import tempfile
 import termios
 import threading
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -41,7 +42,8 @@ BEGIN, END = "\x1b[200~", "\x1b[201~"  # what a terminal puts around a paste
 BRACKETS_ON, BRACKETS_OFF = "\x1b[?2004h", "\x1b[?2004l"  # what asks it to
 ENTER = "\r"  # a terminal sends this for Enter, and for each line end of a paste
 
-Step = str | float | signal.Signals  # what to send, how long to wait, or what to kill the prompt with
+# What to send, how long to wait, what to kill the prompt with, or what to call.
+Step = str | float | signal.Signals | Callable[[], object]
 Result = tuple[str, list[str], str]  # the name of a case, what is wrong, and the screen
 
 STAND_IN = """#!/usr/bin/env python3
@@ -75,18 +77,20 @@ def lines(values: dict[str, str]) -> str:
 class Session:
     """A Bash in a pseudo-terminal, in a copy of what the tasks need."""
 
-    def __init__(self, folder: Path):
+    def __init__(self, folder: Path, script: str = "with-values.py", env: dict[str, str] | None = None):
+        self.script = script  # the one that shows the prompt
         self.repo, self.home, self.record = folder / "repo", folder / "home", folder / "record.json"
         (self.repo / "scripts").mkdir(parents=True)
         (self.repo / "terraform" / "tunnel").mkdir(parents=True)
         self.home.mkdir()
         shutil.copy(REPO / "Taskfile.yml", self.repo)
-        shutil.copy(REPO / "scripts" / "with-values.py", self.repo / "scripts")
+        for name in {"with-values.py", script}:
+            shutil.copy(REPO / "scripts" / name, self.repo / "scripts")
         stand_in = folder / "bin" / "terragrunt"
         stand_in.parent.mkdir()
         stand_in.write_text(STAND_IN)
         stand_in.chmod(0o755)
-        env = {
+        environment = {
             "PATH": f"{stand_in.parent}:{os.environ['PATH']}",
             "HOME": str(self.home),
             "TMPDIR": str(self.home),
@@ -98,13 +102,14 @@ class Session:
             "TF_LOG": "trace",
             **{f"{prefix}_OTHER": "other" for prefix in ("AWS", "CLOUDFLARE", "CF", "TF", "TG", "TERRAGRUNT")},
             "MARK_OF_TEST": MARK,
+            **(env or {}),
         }
         self.master, slave = pty.openpty()
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 50, 200, 0, 0))
         # setsid --ctty makes the pseudo-terminal the terminal of this Bash.
         self.bash = subprocess.Popen(
             ["setsid", "--ctty", "bash", "--noprofile", "--norc", "-i"],
-            cwd=self.repo, env=env, stdin=slave, stdout=slave, stderr=slave,
+            cwd=self.repo, env=environment, stdin=slave, stdout=slave, stderr=slave,
         )
         os.close(slave)
         os.set_blocking(self.master, False)
@@ -142,7 +147,7 @@ class Session:
         for process in Path("/proc").glob("[0-9]*"):
             try:
                 command = (process / "cmdline").read_bytes().split(b"\0")
-                if b"scripts/with-values.py" in command and (process / "cwd").resolve() == self.repo.resolve():
+                if f"scripts/{self.script}".encode() in command and (process / "cwd").resolve() == self.repo.resolve():
                     os.kill(int(process.name), number)
                     return
             except OSError:
@@ -168,6 +173,8 @@ def attempt(session: Session, command: str, steps: list[Step]) -> list[str]:
             time.sleep(step)
         elif isinstance(step, signal.Signals):
             session.kill_prompt(step)
+        elif callable(step):
+            step()
         else:
             session.send(step)
     session.wait("READY> ")
@@ -352,9 +359,9 @@ CASES = [
 ]
 
 
-def main() -> None:
+def main(cases: list[tuple], what: str) -> None:
     with ThreadPoolExecutor(8) as pool:
-        results = list(pool.map(lambda one: one[0](*one[1:]), CASES))
+        results = list(pool.map(lambda one: one[0](*one[1:]), cases))
     failed = 0
     for name, wrong, screen in results:
         print(f"{'FAIL' if wrong else 'ok  '} {name}")
@@ -362,8 +369,9 @@ def main() -> None:
             failed += 1
             print("".join(f"  | {line}\n" for line in [*wrong, "the screen:", *screen.splitlines()]), end="")
     if failed:
-        sys.exit(f"{failed} prompt test(s) failed")
-    print("all prompt tests passed")
+        sys.exit(f"{failed} {what} test(s) failed")
+    print(f"all {what} tests passed")
 
 
-main()
+if __name__ == "__main__":
+    main(CASES, "prompt")

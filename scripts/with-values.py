@@ -15,6 +15,8 @@ each side of a paste. Without it, some terminals show the text in a warning
 before they paste several lines. A paste without markers works too. When a paste
 has begun, the prompt waits for its end marker, for ten seconds at most, and
 runs nothing without it.
+
+check-state.py uses the same prompt.
 """
 import os
 import re
@@ -125,7 +127,7 @@ def set_brackets(fd: int, sequence: bytes) -> None:
         pass  # the terminal is gone, or can only be read: a paste then has no markers
 
 
-def ask(fd: int, stack: str, names: list[str]) -> Paste:
+def ask(fd: int, who: str, names: list[str]) -> Paste:
     usual = termios.tcgetattr(fd)
     silent = termios.tcgetattr(fd)
     silent[0] &= ~(termios.ICRNL | termios.INLCR | termios.IGNCR | termios.IXON)
@@ -136,7 +138,7 @@ def ask(fd: int, stack: str, names: list[str]) -> Paste:
     try:
         termios.tcsetattr(fd, termios.TCSAFLUSH, silent)
         set_brackets(fd, BRACKETS_ON)
-        say(f"The {stack} stack needs these values, as NAME=value lines, in any order:")
+        say(f"{who} needs these values, as NAME=value lines, in any order:")
         for name in names:
             say(f"  {name}")
         say("Paste them, then press Enter twice. Nothing is shown. Ctrl+C stops.")
@@ -168,28 +170,25 @@ def parse(paste: bytes, names: list[str]) -> dict[str, str]:
     missing = [name for name in names if name not in values]
     if missing:
         raise Stop(f"refused: missing {', '.join(missing)}")
-    for name in HOSTS:
+    hosts = [name for name in HOSTS if name in names]
+    for name in hosts:
         if not HOST.fullmatch(values[name]):
             raise Stop(f"refused: {name} is not a host name in small letters")
         if f".{values[name]}".endswith(".example.com"):
             raise Stop(f"refused: {name} is an example, not a real host name")
-    if len({values[name] for name in HOSTS}) < len(HOSTS):
-        raise Stop(f"refused: {' and '.join(HOSTS)} are the same")
+    if len({values[name] for name in hosts}) < len(hosts):
+        raise Stop(f"refused: {' and '.join(hosts)} are the same")
     return values
 
 
-def main(args: list[str]) -> None:
-    if len(args) < 2:
-        raise Stop("usage: with-values.py <stack> <terraform command...>", 2)
-    stack, *command = args
-    if stack not in VALUES:
-        raise Stop(f"no such stack: choose one of {', '.join(VALUES)}", 2)
+def pasted(who: str, names: list[str]) -> dict[str, str]:
+    """Asks for the values in the prompt, and gives the terminal back before it returns."""
     fd = sys.stdin.fileno()
     if not os.isatty(fd):
         raise Stop("the values are pasted in a terminal, and this is not one", 2)
     for one in SIGNALS:
         signal.signal(one, on_signal)
-    paste = ask(fd, stack, VALUES[stack])
+    paste = ask(fd, who, names)
     for one in SIGNALS:
         signal.signal(one, signal.SIG_DFL)  # the terminal is back: nothing left to clean up
     if signals:
@@ -200,8 +199,18 @@ def main(args: list[str]) -> None:
     if rest.strip():
         raise Stop("refused: there is text after an empty line")
 
-    values = parse(text, VALUES[stack])
+    values = parse(text, names)
     say(f"{len(values)} values read.")
+    return values
+
+
+def main(args: list[str]) -> None:
+    if len(args) < 2:
+        raise Stop("usage: with-values.py <stack> <terraform command...>", 2)
+    stack, *command = args
+    if stack not in VALUES:
+        raise Stop(f"no such stack: choose one of {', '.join(VALUES)}", 2)
+    values = pasted(f"The {stack} stack", VALUES[stack])
 
     env = {name: value for name, value in os.environ.items() if not name.startswith(DROPPED)}
     folder = Path(__file__).resolve().parent.parent / "terraform" / stack

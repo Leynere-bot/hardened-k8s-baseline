@@ -57,6 +57,11 @@ tasks:
       - python3 -I scripts/test-terraform.py
       - python3 -I scripts/test-with-values.py
 
+  test-check-state:
+    desc: Test task check-state on an invented bucket, without any account
+    cmds:
+      - python3 -I scripts/test-check-state.py
+
   zizmor:
     desc: Audit the GitHub workflows
     cmds:
@@ -76,6 +81,7 @@ tasks:
       - task: secrets
       - task: test-hooks
       - task: test-terraform
+      - task: test-check-state
       - task: zizmor
       - task: renovate-config
 
@@ -110,8 +116,10 @@ tasks:
     cmds: [{task: todo, vars: {NAME: merge, ISSUE: "#4"}}]
 
   check-state:
-    desc: "Not implemented yet: see #3"
-    cmds: [{task: todo, vars: {NAME: check-state, ISSUE: "#3"}}]
+    desc: "Look for a secret in the states that CI can read, with values pasted in a prompt"
+    interactive: true
+    cmds:
+      - python3 -I scripts/check-state.py
 
   todo:
     internal: true
