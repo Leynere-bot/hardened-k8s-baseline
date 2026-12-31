@@ -163,23 +163,28 @@ def printed(screen: str) -> list[str]:
 def case(
     name: str, objects: dict[str, Answer], says: list[str], code: int, *, answers: dict[str, Answer] | None = None,
     asks: list[str] | None = None, key: str = "", steps: list[Step] | None = None, extra: str = "",
-    gitleaks: str = "", certificate: str = "good", trusted: bool = True,
+    gitleaks: str = "", ignores: str = "", certificate: str = "good", trusted: bool = True,
 ) -> Result:
     """Runs the task on a bucket that holds these objects.
 
     says: all that the script prints after the prompt. asks: the requests that
     the bucket gets, the list and each state unless told otherwise. answers:
     what the bucket gives in place of the usual answer. key: what may not be on
-    the screen. gitleaks: a script that takes its place.
+    the screen. gitleaks: a script that takes its place. ignores: what the
+    .gitleaksignore of the repository holds.
     """
     given = {LIST: listing(list(objects)), **{path_of(one): answer for one, answer in objects.items()}, **(answers or {})}
     if asks is None:
         asks = [LIST, *(path_of(one) for one in objects if not one.endswith(".tflock"))]
     bucket = Bucket(given, certificate)
     with tempfile.TemporaryDirectory() as temporary:
-        env = {"SSL_CERT_FILE": str(CERTIFICATES / f"{certificate}.crt")} if trusted else {}
+        env = {"GITLEAKS_CONFIG": "/nowhere"}  # gitleaks would fail if it got this
+        if trusted:
+            env["SSL_CERT_FILE"] = str(CERTIFICATES / f"{certificate}.crt")
         session = Session(Path(temporary), "check-state.py", env)
         try:
+            if ignores:
+                (session.repo / ".gitleaksignore").write_text(ignores)
             if gitleaks:
                 stand_in = Path(temporary) / "bin" / "gitleaks"
                 stand_in.write_text(gitleaks)
@@ -282,6 +287,14 @@ def finds(name: str, key: str, number: int) -> Result:
     return case(name, {MINE: Answer(state(key))}, says, 1, key=key)
 
 
+def ignored(name: str) -> Result:
+    """Neither a comment in the state nor a file in the folder hides a finding."""
+    body = state(f"{GITHUB} gitleaks:allow")
+    line = body[: body.index(GITHUB.encode())].count(b"\n") + 1
+    says = [READ, f"{MINE}: 1", "1 state(s): 1 with findings, 0 not checked."]
+    return case(name, {MINE: Answer(body)}, says, 1, key=GITHUB, ignores=f":github-pat:{line}\n")
+
+
 def unread(name: str, answer: Answer, reason: str) -> Result:
     """A state that cannot be read, beside a clean one that must still be checked."""
     says = [READ, f"{MINE}: not checked ({reason})", f"{OTHER}: 0", "2 state(s): 0 with findings, 1 not checked."]
@@ -335,6 +348,7 @@ CASES = [
     (finds, "a whole private key", PRIVATE, 2),
     (finds, "a cut private key", CUT_PRIVATE, 1),
     (finds, "a GitHub token", GITHUB, 1),
+    (ignored, "a GitHub token that gitleaks is told to ignore"),
     (case, "a key in the second state only", {MINE: CLEAN, OTHER: Answer(state(CUT_AGE))},
      [READ, f"{MINE}: 0", f"{OTHER}: 1", "2 state(s): 1 with findings, 0 not checked."], 1),
     # A state that cannot be read.

@@ -109,7 +109,9 @@ def count(state: bytes) -> int:
     """How many secrets the state seems to hold. A whole `age` key counts twice, once for each search."""
     if not isinstance(json.loads(state.decode()), dict):
         raise Stop("not a JSON object")
-    # The default rules of gitleaks, whatever the environment and the folder say.
+    # The default rules of gitleaks, whatever the environment and the folder say:
+    # it would obey a .gitleaksignore of the folder it runs in, so it runs in the
+    # one of this script. mise still finds its version there.
     # The rule of .gitleaks.toml for OVH's service name is left out: the threat
     # model accepts that name in these states.
     env = {name: value for name, value in os.environ.items() if not name.startswith((*DROPPED, "GITLEAKS_"))}
@@ -118,7 +120,7 @@ def count(state: bytes) -> int:
         done = subprocess.run(
             ["gitleaks", "stdin", "--no-banner", "--redact", "--ignore-gitleaks-allow", "--exit-code", str(FOUND),
              "--report-format", "json", "--report-path", "-"],
-            input=state, capture_output=True, env=env,
+            input=state, capture_output=True, env=env, cwd=Path(__file__).resolve().parent,
         )
     except OSError:
         raise Stop("gitleaks did not run") from None
