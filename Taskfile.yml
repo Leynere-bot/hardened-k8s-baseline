@@ -51,6 +51,12 @@ tasks:
     cmds:
       - bash scripts/test-hooks.sh
 
+  test-terraform:
+    desc: Test the Terraform stacks and the prompt for their values, without any account
+    cmds:
+      - python3 -I scripts/test-terraform.py
+      - python3 -I scripts/test-with-values.py
+
   zizmor:
     desc: Audit the GitHub workflows
     cmds:
@@ -69,6 +75,7 @@ tasks:
       - task: lint
       - task: secrets
       - task: test-hooks
+      - task: test-terraform
       - task: zizmor
       - task: renovate-config
 
@@ -77,12 +84,26 @@ tasks:
     cmds: [{task: todo, vars: {NAME: test, ISSUE: "#9 and #11"}}]
 
   plan:
-    desc: "Not implemented yet: see #3 and #7"
-    cmds: [{task: todo, vars: {NAME: plan, ISSUE: "#3 and #7"}}]
+    desc: "Show what would change in a stack, with values pasted in a prompt: task plan STACK=<stack>"
+    # No lock, so that a read-only key of the bucket is enough.
+    interactive: true
+    requires: {vars: [STACK]}
+    cmds:
+      - python3 -I scripts/with-values.py {{shellQuote .STACK}} plan -lock=false
 
   apply:
-    desc: "Not implemented yet: see #3 and #7"
-    cmds: [{task: todo, vars: {NAME: apply, ISSUE: "#3 and #7"}}]
+    desc: "Change a stack for real, after a question: task apply STACK=<stack>"
+    interactive: true
+    requires: {vars: [STACK]}
+    cmds:
+      - python3 -I scripts/with-values.py {{shellQuote .STACK}} apply
+
+  tf:
+    desc: "Run another Terraform command on a stack: task tf STACK=<stack> -- <command>"
+    interactive: true
+    requires: {vars: [STACK]}
+    cmds:
+      - python3 -I scripts/with-values.py {{shellQuote .STACK}} {{.CLI_ARGS}}
 
   merge:
     desc: "Not implemented yet: see #4"
