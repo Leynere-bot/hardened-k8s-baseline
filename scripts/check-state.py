@@ -34,6 +34,22 @@ pasted, say, Stop, STATE, DROPPED = (PROMPT[name] for name in ("pasted", "say", 
 BUCKET, REGION = "state", "auto"  # as in terraform/root.hcl
 KEYS = re.compile(rb"AGE-SECRET-KEY|-----BEGIN [A-Z0-9 ]*PRIVATE KEY", re.I)
 FOUND = 3  # what gitleaks exits with on a finding: its own errors give 1
+# The default rules of gitleaks, with one exception. Terraform writes the key of
+# for_each in index_key, and generic-api-key takes a host name with a digit for a
+# key there. This is safe: Terraform refuses a sensitive value as a key of
+# for_each. A line with anything else is not excepted, and every other rule still
+# reads it.
+CONFIG = r"""
+[extend]
+useDefault = true
+
+[[rules]]
+id = "generic-api-key"
+
+[[rules.allowlists]]
+regexTarget = "line"
+regexes = ['''^\s*"index_key": "([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]+",?\s*$''']
+"""
 NO_BODY = hashlib.sha256(b"").hexdigest()
 ERRORS = (OSError, http.client.HTTPException, ValueError, ET.ParseError)
 
@@ -109,13 +125,13 @@ def count(state: bytes) -> int:
     """How many secrets the state seems to hold. A whole `age` key counts twice, once for each search."""
     if not isinstance(json.loads(state.decode()), dict):
         raise Stop("not a JSON object")
-    # The default rules of gitleaks, whatever the environment and the folder say:
+    # The rules of CONFIG, whatever the environment and the folder say:
     # it would obey a .gitleaksignore of the folder it runs in, so it runs in the
     # one of this script. mise still finds its version there.
     # The rule of .gitleaks.toml for OVH's service name is left out: the threat
     # model accepts that name in these states.
     env = {name: value for name, value in os.environ.items() if not name.startswith((*DROPPED, "GITLEAKS_"))}
-    env["GITLEAKS_CONFIG_TOML"] = "[extend]\nuseDefault = true\n"
+    env["GITLEAKS_CONFIG_TOML"] = CONFIG
     try:
         done = subprocess.run(
             ["gitleaks", "stdin", "--no-banner", "--redact", "--ignore-gitleaks-allow", "--exit-code", str(FOUND),
