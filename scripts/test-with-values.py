@@ -359,9 +359,9 @@ CASES = [
 ]
 
 
-def main() -> None:
+def main(cases: list[tuple], what: str) -> None:
     with ThreadPoolExecutor(8) as pool:
-        results = list(pool.map(lambda one: one[0](*one[1:]), CASES))
+        results = list(pool.map(lambda one: one[0](*one[1:]), cases))
     failed = 0
     for name, wrong, screen in results:
         print(f"{'FAIL' if wrong else 'ok  '} {name}")
@@ -369,9 +369,9 @@ def main() -> None:
             failed += 1
             print("".join(f"  | {line}\n" for line in [*wrong, "the screen:", *screen.splitlines()]), end="")
     if failed:
-        sys.exit(f"{failed} prompt test(s) failed")
-    print("all prompt tests passed")
+        sys.exit(f"{failed} {what} test(s) failed")
+    print(f"all {what} tests passed")
 
 
 if __name__ == "__main__":
-    main()
+    main(CASES, "prompt")
