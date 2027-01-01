@@ -1,0 +1,49 @@
+# No variable here: the first-boot script (#52) installs the same file.
+[Unit]
+Description=Cloudflare Tunnel, the only way in to this server
+Wants=network-online.target
+After=network-online.target
+# Without a network, cloudflared exits at once. systemd must never give up.
+StartLimitIntervalSec=0
+
+[Service]
+# cloudflared says when it is connected.
+Type=notify
+Restart=always
+RestartSec=5s
+
+# The user exists only while the service runs. Only root reads the token on the
+# disk: systemd gives the service a copy, in the folder %d.
+DynamicUser=yes
+User=cloudflared
+LoadCredential=token:/etc/cloudflared/token
+
+# What this start uses. Ansible compares it with the files in place, to know
+# whether a restart is missing. With "+", root writes it.
+ExecStartPre=+/bin/sh -c 'sha256sum /usr/local/bin/cloudflared /etc/systemd/system/cloudflared.service >/run/cloudflared.started'
+# Only a signed commit changes the version: no update by itself.
+ExecStart=/usr/local/bin/cloudflared tunnel --no-autoupdate run --protocol http2 --token-file %d/token
+
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectProc=invisible
+ProtectClock=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

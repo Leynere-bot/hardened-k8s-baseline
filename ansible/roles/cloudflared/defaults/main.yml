@@ -1,0 +1,3 @@
+---
+# The tests put the address of a stand-in here.
+cloudflared_releases: https://github.com/cloudflare/cloudflared/releases/download

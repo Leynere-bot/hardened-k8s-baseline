@@ -67,8 +67,10 @@ booted() {
 
 # molecule_yml is the switch of os_hardening that leaves auditd alone: it cannot
 # start in a container.
-play='ansible-playbook -i ansible/inventory/example.yml ansible/site.yml \
-  --extra-vars "{\"molecule_yml\": {\"driver\": {\"name\": \"docker\"}}}"'
+# ansible.log keeps what Ansible prints: cloudflared.sh looks for the token in it.
+play='ANSIBLE_LOG_PATH=/root/ansible.log ansible-playbook -i ansible/inventory/example.yml ansible/site.yml \
+  --extra-vars "{\"molecule_yml\": {\"driver\": {\"name\": \"docker\"}}, \
+    \"cloudflared_releases\": \"file:///srv/cloudflared\"}"'
 # One role alone: its name follows.
 role='ansible node -i ansible/inventory/example.yml --playbook-dir ansible --become \
   --module-name include_role --args'
@@ -110,6 +112,7 @@ inside '
 inside 'ansible --version | head -n 1; bash scripts/collections.sh install'
 
 inside 'bash ansible/test/access.sh before'
+inside 'bash ansible/test/cloudflared.sh before'
 
 inside '
   if '"$play"' --extra-vars updates_reboot_time=25:00 >/tmp/out 2>&1 ||
@@ -122,8 +125,8 @@ inside '
   echo "ok   a wrong hour for the reboot is refused, before the first change"
 '
 
-# The last role cannot install its package. What the roles before it changed has
-# to be in use all the same: the next run does not see that a restart is missing.
+# The role `updates` cannot install its package. What the roles before it changed
+# has to be in use all the same: the next run does not see that a restart is missing.
 inside '
   printf "Package: unattended-upgrades\nPin: version *\nPin-Priority: -1\n" \
     >/etc/apt/preferences.d/test
@@ -140,9 +143,11 @@ inside 'bash ansible/test/access.sh failed'
 # The rebuild is not finished: the age key is not there.
 inside "$play"
 unchanged 'without the age key, the second run'
+inside 'bash ansible/test/cloudflared.sh held'
 docker restart "$server" >/dev/null
 booted
 inside 'bash ansible/test/updates.sh held'
+inside 'bash ansible/test/cloudflared.sh restarted'
 
 # An invented one: only its presence counts.
 age_key="$(sed -n 's/^ *age_key_file: //p' "$repo/ansible/site.yml")"
@@ -159,11 +164,13 @@ inside '
   echo "ok   the first run with the age key turns on the daily updates"
 '
 unchanged 'with the age key, the second run'
+inside 'bash ansible/test/cloudflared.sh on'
 
 docker restart "$server" >/dev/null
 booted
 inside 'bash ansible/test/access.sh after'
 inside 'bash ansible/test/updates.sh on'
+inside 'bash ansible/test/cloudflared.sh after'
 inside 'bash ansible/test/network.sh'
 
 inside '
