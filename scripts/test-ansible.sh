@@ -1,29 +1,64 @@
 #!/usr/bin/env bash
-# Installs the collections and runs the playbook in a Debian 13 container, with
-# the ansible-core of Debian, as on the server. Needs Docker and the network.
+# Sets up a Debian 13 container as the server: installs the collections, then
+# runs the playbook twice, with the ansible-core of Debian. The second run has to
+# change nothing. Needs Docker and the network.
 set -euo pipefail
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 image="$(docker build --quiet "$repo/ansible/test")"
-options=(--rm --volume "$repo/ansible.cfg:/repo/ansible.cfg:ro"
+# What systemd needs, and no --privileged: the container could then change the
+# kernel of this machine. ansible/test/init.sh says what it writes instead.
+options=(--cap-add NET_ADMIN --cap-add SYS_ADMIN --security-opt apparmor=unconfined
+  --cgroupns private --tmpfs /run --tmpfs /run/lock --tmpfs /tmp:exec
+  --volume "$repo/ansible.cfg:/repo/ansible.cfg:ro"
   --volume "$repo/ansible:/repo/ansible:ro" --volume "$repo/scripts:/repo/scripts:ro")
 # The certificates of a proxy that reads HTTPS, such as the one of the agent sandbox.
 if [[ -n "${SSL_CERT_FILE:-}" ]]; then
   options+=(--volume "$SSL_CERT_FILE:/proxy.crt:ro" --env SSL_CERT_FILE=/proxy.crt)
 fi
 
-docker run "${options[@]}" "$image" bash -euc '
-  cp -r /repo /work
-  cd /work
-  rm -rf ansible/collections
-  ansible --version | head -n 1
-  bash scripts/collections.sh install
-  play() { ansible-playbook -i ansible/inventory/example.yml ansible/site.yml; }
-  play
+server="$(docker run --detach "${options[@]}" "$image")"
+trap 'docker rm --force "$server" >/dev/null' EXIT
 
-  # The same playbook has to fail when a collection needs a newer Ansible.
+# `docker exec` can start with umask 0, and sudo refuses a file that everyone can write.
+inside() { docker exec "$server" bash -euo pipefail -c "umask 022; cd /work; $1"; }
+
+booted() {
+  local state=
+  for _ in {1..60}; do
+    state="$(docker exec "$server" systemctl is-system-running 2>/dev/null || true)"
+    if [[ "$state" == running || "$state" == degraded ]]; then return; fi
+    sleep 1
+  done
+  docker logs "$server" >&2
+  echo "FAIL systemd did not start within 60 s: ${state:-no answer}" >&2
+  return 1
+}
+
+# molecule_yml is the switch of os_hardening that leaves auditd alone: it cannot
+# start in a container.
+play='ansible-playbook -i ansible/inventory/example.yml ansible/site.yml \
+  --extra-vars "{\"molecule_yml\": {\"driver\": {\"name\": \"docker\"}}}"'
+
+booted
+docker exec "$server" bash -c 'umask 022; cp -r /repo /work'
+inside 'rm -rf ansible/collections; ansible --version | head -n 1; bash scripts/collections.sh install'
+
+inside "$play"
+second="$(inside "$play" 2>&1)" || { echo "$second"; exit 1; }
+recap="$(sed -n '/^PLAY RECAP/,$p' <<<"$second")"
+echo "$recap"
+if ! grep -qw "changed=0" <<<"$recap" || ! grep -qw "failed=0" <<<"$recap"; then
+  awk '/^TASK/ { task = $0 } /^changed:/ && task { print task; task = "" }' <<<"$second"
+  echo "FAIL the second run of the playbook is not without a change" >&2
+  exit 1
+fi
+echo "ok   the second run of the playbook changes nothing"
+
+# The same playbook has to fail when a collection needs a newer Ansible.
+inside '
   echo "requires_ansible: \">=99\"" >ansible/collections/ansible_collections/ansible/posix/meta/runtime.yml
-  if play >/tmp/out 2>&1 || ! grep -q "ansible.posix does not support Ansible version" /tmp/out; then
+  if '"$play"' >/tmp/out 2>&1 || ! grep -q "ansible.posix does not support Ansible version" /tmp/out; then
     cat /tmp/out
     echo "FAIL a collection that needs a newer Ansible is not refused" >&2
     exit 1
