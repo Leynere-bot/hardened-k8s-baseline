@@ -10,6 +10,9 @@
     # once it is there, the rebuild is finished (ADR 0001, steps 9 and 10). #50
     # reads the same variable.
     age_key_file: /etc/age/cluster.key
+    # A restart of the server needs the token of the tunnel too: without it, the
+    # updates stay held, and the role `cloudflared` fails at the end.
+    updates_allowed: "{{ age_key.stat.exists and cloudflared_token.rc == 0 }}"
   tasks:
     - name: Check that the server runs Debian 13
       ansible.builtin.assert:
@@ -42,12 +45,17 @@
         get_mime: false
       register: age_key
 
+    - name: Look for the token of the tunnel
+      ansible.builtin.import_role:
+        name: cloudflared
+        tasks_from: token
+
     # Before the first install of a package: Debian enables its timers by itself.
     - name: Hold the daily updates until the rebuild is finished
       ansible.builtin.import_role:
         name: updates
         tasks_from: hold
-      when: not age_key.stat.exists
+      when: not updates_allowed
 
     - name: Close every port
       ansible.builtin.import_role:
@@ -88,7 +96,7 @@
       ansible.builtin.import_role:
         name: updates
       vars:
-        updates_enabled: "{{ age_key.stat.exists }}"
+        updates_enabled: "{{ updates_allowed }}"
 
     # Before cloudflared, whose restart can cut the session of Ansible: the restart
     # of sshd would be lost with it.

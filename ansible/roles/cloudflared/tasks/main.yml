@@ -35,21 +35,16 @@
     enabled: true
     daemon_reload: true
 
-# Without a hash: nothing of the token is computed or shown.
-- name: Look for the token
-  ansible.builtin.stat:
-    path: /etc/cloudflared/token
-    get_checksum: false
-    get_mime: false
-  register: cloudflared_token
+- name: Check the token
+  ansible.builtin.import_tasks: token.yml
 
 # Once the rebuild is finished, it stops here: a restart would shut the server out.
 - name: Say that the token is missing
   ansible.builtin.debug:
     msg: >-
-      /etc/cloudflared/token is missing or empty. cloudflared cannot start without
+      /etc/cloudflared/token is missing or blank. cloudflared cannot start without
       it. Ansible never writes it: `task rebuild` does.
-  when: not cloudflared_token.stat.exists or cloudflared_token.stat.size == 0
+  when: cloudflared_token.rc != 0
   failed_when: cloudflared_restart
 
 # No handler: one that is held back in a run would be forgotten in the next,

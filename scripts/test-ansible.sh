@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Sets up a Debian 13 container as the server: installs the collections, then
 # runs the playbook with the ansible-core of Debian: once where it fails near its
-# end, then twice without the age key, and twice with it. Each second run has to
-# change nothing. Restarts the container after each pair, and tests it. Needs
-# Docker and the network.
+# end, then twice without the age key, then with it: twice without a token, where
+# it fails too, and twice with one. The second run of a pair that works has to
+# change nothing, and the container restarts after it. Needs Docker and the
+# network.
 set -euo pipefail
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -152,16 +153,21 @@ inside 'bash ansible/test/cloudflared.sh restarted'
 # An invented one: only its presence counts.
 age_key="$(sed -n 's/^ *age_key_file: //p' "$repo/ansible/site.yml")"
 inside "install -D -m 0600 /dev/null '$age_key'; echo invented >'$age_key'"
+# The tunnel has no token: the playbook fails, and the updates are held.
+for case in missing blank; do
+  inside "play() { $play; }; export -f play; bash ansible/test/cloudflared.sh $case"
+  inside 'bash ansible/test/updates.sh held'
+done
 inside "$play"
 # shellcheck disable=SC2016
 inside '
   for timer in apt-daily.timer apt-daily-upgrade.timer; do
     if ! systemctl is-enabled "$timer" || ! systemctl is-active "$timer"; then
-      echo "FAIL the first run with the age key does not turn on $timer" >&2
+      echo "FAIL the first run with the age key and a token does not turn on $timer" >&2
       exit 1
     fi
   done
-  echo "ok   the first run with the age key turns on the daily updates"
+  echo "ok   the first run with the age key and a token turns on the daily updates"
 '
 unchanged 'with the age key, the second run'
 inside 'bash ansible/test/cloudflared.sh on'

@@ -113,7 +113,7 @@ The server runs Debian 13, with Debian's own `ansible-core`. [ADR 0003](docs/adr
 | `task update-collections` | Writes the SHA-256 of each archive in `ansible/requirements.sha256`, after a change of the versions |
 | `task update-cloudflared` | Writes the SHA-256 of `cloudflared` in [`version.env`](ansible/roles/cloudflared/files/version.env), after a change of its version |
 | `task test-collections` | Tests that install on invented collections, without the network |
-| `task test-ansible` | Sets up a Debian 13 container with `ansible/site.yml`: a run that fails on purpose, then without the `age` key, then with it. Restarts it after each of these two, and tests it. Needs Docker and the network |
+| `task test-ansible` | Sets up a Debian 13 container with `ansible/site.yml`: a run that fails on purpose, then without the `age` key, then with it, first without a token for the tunnel. Restarts it once without the key and once with it, and tests it. Needs Docker and the network |
 
 `task collections` installs nothing when a hash is wrong, missing or left over, and what was installed before stays.
 
@@ -124,16 +124,18 @@ The server runs Debian 13, with Debian's own `ansible-core`. [ADR 0003](docs/adr
 | `firewall` | Drops every new connection from outside, to the server and to the pods, over IPv4 and IPv6. The server's own connections and those of the pods work. It does not answer to ping | |
 | `os_hardening` of `devsec.hardening` | The settings of the kernel, of the accounts and of the audit logs | IP forwarding stays on: the pods need it. No password expires: the role's 60 days could shut the maintainer out. The role leaves ufw alone: the firewall is nftables |
 | `ssh_hardening` of `devsec.hardening` | SSH takes a key only, and refuses root | SSH offers its ed25519 host key only, and keeps the one it has: `task rebuild` (#4) records it, and requires it afterwards |
-| `updates` | The clock in UTC, and [the daily updates](#updates), which wait for the `age` key | |
+| `updates` | The clock in UTC, and [the daily updates](#updates), which wait for the `age` key and the token of the tunnel | |
 | `cloudflared` | The pinned version of `cloudflared`, as a service that starts with the server. It is the last one, since its restart can cut the session of Ansible | |
 
 The default account keeps its `sudo` without a password ([ADR 0001](docs/adr/0001-bootstrap.md)).
 
 **The firewall's rules are in one file**, [`ansible/roles/firewall/files/firewall.nft`](ansible/roles/firewall/files/firewall.nft). The first-boot script (#52) loads the same one, before Ansible runs. It replaces its own table only, `inet firewall`, since k3s keeps its rules in others. So never run `nft flush ruleset`, and never start Debian's `nftables.service`, which does the same: the playbook masks it, and its own `firewall.service` loads the rules at boot.
 
-**Until the `age` key is on the server, the rebuild is not finished.** `task rebuild` (#53) writes that key last, after the new token of the tunnel ([ADR 0001](docs/adr/0001-bootstrap.md#what-task-rebuild-does)). Before that, a restart could shut the server out, so the playbook never starts or restarts `cloudflared`, stops Debian's daily updates, and schedules no reboot. The first run that finds the key turns the updates and the reboot on, and restarts `cloudflared` if its files changed in the meantime.
+**Until the `age` key is on the server, the rebuild is not finished.** `task rebuild` (#53) writes that key last, after the new token of the tunnel ([ADR 0001](docs/adr/0001-bootstrap.md#what-task-rebuild-does)). Before that, a restart could shut the server out, so the playbook never starts or restarts `cloudflared`, stops Debian's daily updates, and schedules no reboot. The first run that finds the key and the token turns the updates and the reboot on, and restarts `cloudflared` if its files changed in the meantime.
 
-**`cloudflared` is the only way in to the server.** It never updates itself: only a signed commit changes its version. It runs as a user that exists only while the service does, with no capability, and gets a copy of the token from systemd. Once the `age` key is there, the playbook restarts it only when it is stopped, or runs with another binary or service file than the ones in place. **That cuts every connection that it carries, SSH included.** systemd does the restart, so it ends even when the session that asked for it is cut. When the token is missing or empty, the playbook says so, and, once the `age` key is there, fails without a restart.
+**With the key but no token**, when `/etc/cloudflared/token` is missing or blank, a restart would shut the server out too. The playbook applies the hardening, holds the updates and the reboot, even if an earlier run turned them on, then fails without a restart of `cloudflared`. It does not stop an update that already runs, nor cancel a reboot that is already scheduled: `sudo shutdown -c` cancels it.
+
+**`cloudflared` is the only way in to the server.** It never updates itself: only a signed commit changes its version. It runs as a user that exists only while the service does, with no capability, and gets a copy of the token from systemd. Once the `age` key is there, the playbook restarts it only when it is stopped, or runs with another binary or service file than the ones in place. **That cuts every connection that it carries, SSH included.** systemd does the restart, so it ends even when the session that asked for it is cut.
 
 Other parts of the repository use the same files:
 
@@ -150,9 +152,10 @@ Other parts of the repository use the same files:
 - a wrong `updates_reboot_time` is refused before the first change;
 - when the playbook fails after the hardening of SSH, the SSH server that runs refuses root already;
 - once the playbook has succeeded, running it again changes nothing, without the `age` key and with it;
-- without the `age` key, after a restart too, no daily update runs, no reboot is scheduled, and a new version of `cloudflared` is installed without a restart. The first run with the key turns the updates on, and does that restart once;
+- without the `age` key, after a restart too, no daily update runs, no reboot is scheduled, and a new version of `cloudflared` is installed without a restart. The first run with the key and the token turns the updates on, and does that restart once;
 - with the key, a new version or another service file gives one restart of `cloudflared`, and no change gives none. That restart ends even when the SSH session that asked for it is killed;
-- a wrong hash of `cloudflared`, or a token that is missing or empty, makes the run fail, and the same process still runs;
+- with the key but a token that is missing or blank, the playbook fails, and the same `cloudflared` still runs. The firewall and the settings of SSH are put back, and the updates and the reboot, which were on, are held;
+- a wrong hash of `cloudflared` makes the run fail, and the same process still runs;
 - `cloudflared` runs without root or any capability, and its user cannot read the token on the disk. The token is in no log, no output of Ansible, and no command line or environment of a process;
 - the pinned hash is the one of the real release, and that binary starts with the rights of the service, with an invented token and no network. The tests of the restarts use a stand-in;
 - `task update-cloudflared` writes that hash, and changes nothing when the download fails;
@@ -166,7 +169,7 @@ The server of the test runs in a user namespace, as with a rootless Docker: root
 
 ## Updates
 
-**On the server**, nothing is updated by itself before [the `age` key is there](#ansible). From then on, Debian's updates are installed every day: its security archive, and the point releases of Debian 13. When one asks for a restart, the server restarts at the next 04:00 UTC and **is down for a moment**, with everything that it serves. The hour is `updates_reboot_time`, in `ansible/inventory/`, in UTC and in quotes.
+**On the server**, nothing is updated by itself without [the `age` key and the token of the tunnel](#ansible). With both, Debian's updates are installed every day: its security archive, and the point releases of Debian 13. When one asks for a restart, the server restarts at the next 04:00 UTC and **is down for a moment**, with everything that it serves. The hour is `updates_reboot_time`, in `ansible/inventory/`, in UTC and in quotes.
 
 When an update also changes a file in `/etc` that was changed on the server, such as one that the hardening wrote, the update is installed and **the server's file is kept**. Debian's new version of the file is next to it, in `<file>.dpkg-dist`, or in `sshd_config.ucf-dist` for the one of the SSH server.
 

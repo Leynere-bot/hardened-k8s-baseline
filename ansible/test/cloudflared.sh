@@ -7,14 +7,19 @@
 #                              first-boot script will do, then pins version 2
 #   cloudflared.sh held        once the playbook ran without the age key
 #   cloudflared.sh restarted   then once the container restarted: installs version 3
-#   cloudflared.sh on          once the playbook ran with the age key
+#   cloudflared.sh missing     with the age key, runs the playbook without a token
+#   cloudflared.sh blank       the same, with a token of spaces and empty lines
+#   cloudflared.sh on          once the playbook ran with the age key and the token
 #   cloudflared.sh after       then once the container restarted
+#
+# For `missing` and `blank`, test-ansible.sh gives the function `play`, which runs
+# the playbook.
 set -euo pipefail
 
 mode="${1:-}"
-if [[ "$mode" != before && "$mode" != held && "$mode" != restarted && "$mode" != on &&
-  "$mode" != after ]]; then
-  echo "usage: cloudflared.sh before|held|restarted|on|after" >&2
+if [[ "$mode" != before && "$mode" != held && "$mode" != restarted &&
+  "$mode" != missing && "$mode" != blank && "$mode" != on && "$mode" != after ]]; then
+  echo "usage: cloudflared.sh before|held|restarted|missing|blank|on|after" >&2
   exit 2
 fi
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -92,6 +97,15 @@ says() {
   cat "$tmp/said"
   grep -qF -- "$want" "$tmp/said" || return 99
   return "$got"
+}
+
+# lose_token <missing|empty|blank>: keeps the token apart. `mv` brings it back.
+lose_token() {
+  mv "$token" "$state/token"
+  case "$1" in
+    empty) touch "$token" ;;
+    blank) printf ' \n\t\n' >"$token" ;;
+  esac
 }
 
 # with_token: names each place that holds the token, and never shows it. It fails
@@ -232,6 +246,24 @@ elif [[ "$mode" == restarted ]]; then
   expect "without the age key: version 3 is installed without a restart" 0 \
     restarts 0 "${role[@]}" "$without_restart"
   expect "without the age key: version 3 is on the disk" 0 on_disk 3
+elif [[ "$mode" == missing || "$mode" == blank ]]; then
+  lose_token "$mode"
+  # As a run with the age key and the token leaves them.
+  systemctl enable --now apt-daily.timer apt-daily-upgrade.timer
+  sed -i 's/^\(Unattended-Upgrade::Automatic-Reboot\) "false";$/\1 "true";/' \
+    /etc/apt/apt.conf.d/52server-updates
+  grep -qxF 'Unattended-Upgrade::Automatic-Reboot "true";' /etc/apt/apt.conf.d/52server-updates
+  # For the first role of the hardening and the last one to put back.
+  nft delete table inet firewall
+  echo '# changed' >>/etc/ssh/sshd_config
+  expect "a token that is $mode, with the age key: the playbook fails, without a restart" 2 \
+    same says "$token is missing or blank" play
+  expect "a token that is $mode, with the age key: the restart is still held back" 0 started 2
+  expect "a token that is $mode, with the age key: the firewall is put back" 0 \
+    nft list table inet firewall
+  expect "a token that is $mode, with the age key: the settings of SSH are put back" 1 \
+    grep -x '# changed' /etc/ssh/sshd_config
+  mv "$state/token" "$token"
 elif [[ "$mode" == on ]]; then
   expect "with the age key: the restart that was held back is done, once" 0 started 2 3
 else
@@ -255,15 +287,14 @@ else
     same says 'checksum' "${role[@]}" "$with_restart"
   pin 4
 
-  for case in missing empty; do
-    mv "$token" "$state/token"
-    if [[ "$case" == empty ]]; then touch "$token"; fi
+  for case in missing empty blank; do
+    lose_token "$case"
     # Something to restart for.
     echo "# $case" >>"$files/cloudflared.service"
     expect "a token that is $case, without the age key: said, without a restart" 0 \
-      same says "$token is missing or empty" "${role[@]}" "$without_restart"
+      same says "$token is missing or blank" "${role[@]}" "$without_restart"
     expect "a token that is $case, with the age key: a failure, without a restart" 2 \
-      same says "$token is missing or empty" "${role[@]}" "$with_restart"
+      same says "$token is missing or blank" "${role[@]}" "$with_restart"
     mv "$state/token" "$token"
   done
 

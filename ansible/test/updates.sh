@@ -3,8 +3,9 @@
 # of the reboot. It starts in the time zone of Paris: access.sh sets it. A reboot
 # is only scheduled here, then cancelled.
 #
-#   updates.sh held   without the age key: nothing runs, and no reboot is scheduled
-#   updates.sh on     once the playbook ran with the age key
+#   updates.sh held   without the age key or the token: nothing runs, and no reboot is
+#                     scheduled
+#   updates.sh on     once the playbook ran with both
 set -euo pipefail
 
 mode="${1:-}"
@@ -83,13 +84,13 @@ updated_to() {
 
 if [[ "$mode" == held ]]; then
   for timer in apt-daily.timer apt-daily-upgrade.timer; do
-    expect "without the age key: $timer does not run" 0 held "$timer"
+    expect "while the updates are held: $timer does not run" 0 held "$timer"
   done
   touch "$required"
-  expect "without the age key: the updates run by hand" 0 unattended-upgrade
+  expect "while the updates are held: the updates run by hand" 0 unattended-upgrade
   # An update can delete that file, and there would be nothing to ask for.
-  expect "without the age key: a restart is asked for" 0 test -e "$required"
-  expect "without the age key: none is scheduled" 1 test -e "$scheduled"
+  expect "while the updates are held: a restart is asked for" 0 test -e "$required"
+  expect "while the updates are held: none is scheduled" 1 test -e "$scheduled"
   finish 'held update'
   exit
 fi
