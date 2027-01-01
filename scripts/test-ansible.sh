@@ -39,6 +39,9 @@ booted() {
 # start in a container.
 play='ansible-playbook -i ansible/inventory/example.yml ansible/site.yml \
   --extra-vars "{\"molecule_yml\": {\"driver\": {\"name\": \"docker\"}}}"'
+# One role alone: its name follows.
+role='ansible node -i ansible/inventory/example.yml --playbook-dir ansible --become \
+  --module-name include_role --args'
 
 booted
 docker exec "$server" bash -c 'umask 022; cp -r /repo /work'
@@ -64,8 +67,7 @@ inside 'bash ansible/test/network.sh'
 
 inside '
   nft delete table inet firewall
-  ansible node -i ansible/inventory/example.yml --playbook-dir ansible --become \
-    --module-name include_role --args name=firewall >/tmp/out 2>&1 || { cat /tmp/out; exit 1; }
+  '"$role"' name=firewall >/tmp/out 2>&1 || { cat /tmp/out; exit 1; }
   if ! grep -c "| CHANGED" /tmp/out | grep -qx 1 || ! nft list table inet firewall >/dev/null; then
     cat /tmp/out
     echo "FAIL Ansible does not put back a table deleted by hand, or does not report it" >&2
@@ -75,8 +77,7 @@ inside '
 '
 
 inside '
-  if ansible node -i ansible/inventory/example.yml --playbook-dir ansible --become \
-    --module-name include_role --args name=updates --extra-vars updates_reboot_time=25:00 \
+  if '"$role"' name=updates --extra-vars updates_reboot_time=25:00 \
     >/tmp/out 2>&1 || ! grep -q "updates_reboot_time has to be a time in quotes" /tmp/out; then
     cat /tmp/out
     echo "FAIL a wrong hour for the reboot is not refused" >&2
