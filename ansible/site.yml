@@ -2,12 +2,21 @@
 - name: Set up the server
   hosts: server
   become: true
+  # When a task fails, the services still restart with the files that changed: the
+  # next run finds these files in place, and would not restart anything.
+  force_handlers: true
   tasks:
     - name: Check that the server runs Debian 13
       ansible.builtin.assert:
         that:
           - ansible_facts.distribution == "Debian"
           - ansible_facts.distribution_major_version == "13"
+
+    # For the role `updates`, the last one: a wrong value stops here, before any change.
+    - name: Check the hour of the reboot
+      ansible.builtin.assert:
+        that: updates_reboot_time is match("^([01][0-9]|2[0-3]):[0-5][0-9]$")
+        fail_msg: 'updates_reboot_time has to be a time in quotes, such as "04:00"'
 
     # The lookup loads the collection, and ansible.cfg makes it fail when the
     # collection needs a newer Ansible.
@@ -19,3 +28,42 @@
         - ansible.posix
         - community.general
         - community.crypto
+
+    - name: Close every port
+      ansible.builtin.import_role:
+        name: firewall
+
+    # The roles of a collection are included, not imported: CI runs ansible-lint
+    # without the collections, and an imported role has to be there.
+    - name: Harden the system
+      ansible.builtin.include_role:
+        name: devsec.hardening.os_hardening
+      vars:
+        # The pods need it, and the role turns it off.
+        sysctl_overwrite:
+          net.ipv4.ip_forward: 1
+        # Debian's own value, for the accounts created later. With the 60 days of
+        # the role, an expired password could shut the maintainer out.
+        os_auth_pw_max_age: 99999
+        # The accounts that are there already keep their own dates.
+        os_user_pw_ageing: false
+        # The firewall is nftables, and ufw is not installed.
+        ufw_manage_defaults: false
+
+    # Apart from the restart of sshd, which a failure of one of these would skip.
+    - name: Restart what the hardening of the system changed
+      ansible.builtin.meta: flush_handlers
+
+    # The role's defaults refuse root and passwords: ansible/test/access.sh checks
+    # it. Its sshd_config reads no other file, such as one left by cloud-init.
+    - name: Harden SSH
+      ansible.builtin.include_role:
+        name: devsec.hardening.ssh_hardening
+      vars:
+        # Without it, the role makes a new RSA key. `task rebuild` records the host
+        # key, and requires the same one from there on.
+        ssh_host_key_files: [/etc/ssh/ssh_host_ed25519_key]
+
+    - name: Install the updates of Debian every day
+      ansible.builtin.import_role:
+        name: updates

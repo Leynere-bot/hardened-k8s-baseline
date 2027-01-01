@@ -27,10 +27,10 @@ hardened-k8s-baseline/
 │   ├── cloudflare/           # DNS, WAF, Access (CI from S7, #7)
 │   └── recovery-test/        # Public Cloud instance for the monthly recovery test
 ├── ansible/
-│   ├── roles/                # base: os hardening, cloudflared, k3s, gvisor, ansible_pull
+│   ├── roles/                # base: firewall, updates, cloudflared, k3s, gvisor, ansible_pull
 │   ├── inventory/            # instance: my values
 │   ├── collections/          # installed by task collections, never committed
-│   ├── test/                 # the Debian 13 image of task test-ansible
+│   ├── test/                 # the Debian 13 server of task test-ansible, and its tests
 │   ├── site.yml
 │   ├── requirements.yml      # devsec.hardening and other collections, pinned
 │   └── requirements.sha256   # the SHA-256 of each collection's archive
@@ -52,7 +52,7 @@ hardened-k8s-baseline/
 └── CONTRIBUTING.md
 ```
 
-Also at the root: `AGENTS.md` (instructions for coding agents; `CLAUDE.md` points to it), `ansible.cfg`, `.ansible-lint`, `.gitleaks.toml`, `.pre-commit-config.yaml`, `renovate.json5`, and `scripts/` for the scripts that the hooks and the tasks call, and their tests.
+Also at the root: `AGENTS.md` (instructions for coding agents; `CLAUDE.md` points to it), `ansible.cfg`, `.ansible-lint`, `.gitleaks.toml`, `.pre-commit-config.yaml`, `.shellcheckrc`, `renovate.json5`, and `scripts/` for the scripts that the hooks and the tasks call, and their tests.
 
 ## Getting started
 
@@ -112,13 +112,46 @@ The server runs Debian 13, with Debian's own `ansible-core`. [ADR 0003](docs/adr
 | `task collections` | Downloads the collections of `ansible/requirements.yml`, checks their SHA-256, then installs them in `ansible/collections/` |
 | `task update-collections` | Writes the SHA-256 of each archive in `ansible/requirements.sha256`, after a change of the versions |
 | `task test-collections` | Tests that install on invented collections, without the network |
-| `task test-ansible` | Installs the collections and runs `ansible/site.yml` in a Debian 13 container. Needs Docker and the network |
+| `task test-ansible` | Sets up a Debian 13 container with `ansible/site.yml`, after a run that fails on purpose, restarts it, then tests it. Needs Docker and the network |
 
-`task collections` installs nothing when a hash is wrong, missing or left over, and what was installed before stays. `task test-ansible` fails when a collection needs a newer Ansible than Debian's.
+`task collections` installs nothing when a hash is wrong, missing or left over, and what was installed before stays.
+
+`ansible/site.yml` does this, in this order:
+
+| Part | What it sets | What differs from the role's defaults, and why |
+|---|---|---|
+| `firewall` | Drops every new connection from outside, to the server and to the pods, over IPv4 and IPv6. The server's own connections and those of the pods work. It does not answer to ping | |
+| `os_hardening` of `devsec.hardening` | The settings of the kernel, of the accounts and of the audit logs | IP forwarding stays on: the pods need it. No password expires: the role's 60 days could shut the maintainer out. The role leaves ufw alone: the firewall is nftables |
+| `ssh_hardening` of `devsec.hardening` | SSH takes a key only, and refuses root | SSH offers its ed25519 host key only, and keeps the one it has: `task rebuild` (#4) records it, and requires it afterwards |
+| `updates` | The clock in UTC, and [the daily updates](#updates) | |
+
+The default account keeps its `sudo` without a password ([ADR 0001](docs/adr/0001-bootstrap.md)).
+
+**The firewall's rules are in one file**, [`ansible/roles/firewall/files/firewall.nft`](ansible/roles/firewall/files/firewall.nft). The first-boot script (#52) loads the same one, before Ansible runs. It replaces its own table only, `inet firewall`, since k3s keeps its rules in others. So never run `nft flush ruleset`, and never start Debian's `nftables.service`, which does the same: the playbook masks it, and its own `firewall.service` loads the rules at boot.
+
+`task test-ansible` checks that:
+
+- root in the server cannot change the kernel of the machine that runs the test;
+- a wrong `updates_reboot_time` is refused before the first change;
+- when the playbook fails after the hardening of SSH, the SSH server that runs refuses root already;
+- once the playbook has succeeded, running it again changes nothing;
+- after a restart, no TCP port answers from another network namespace, nor does the UDP port of the test, while a stand-in for a pod gets out. Without the firewall, the same ports answer;
+- the default account logs in with its key and uses `sudo`, even with an expired password, and root and passwords are refused;
+- an update that also changes a file of the server is installed, and the server's file is kept;
+- a reboot that an update asks for is scheduled for 04:00 UTC;
+- a collection that needs a newer Ansible than Debian's is refused.
+
+The server of the test runs in a user namespace, as with a rootless Docker: root there, and so a package or a collection, has no right on the machine that runs the test. It writes the settings of the kernel on a copy, but for those of the network, which are its own. Three things are only seen on the server: auditd, which cannot start in a container, a real reboot, and SSH through Access.
 
 ## Updates
 
-Renovate opens grouped pull requests once a week (GitHub Actions, container images, Terraform providers, Ansible collections, tools), only for releases at least 7 days old, and never automerges them. Security fixes are the exception: when GitHub vulnerability alerts report an advisory for a pinned dependency, Renovate's `vulnerabilityAlerts` defaults open its pull request at once, on its own, whatever the release's age, so the 7-day delay does not guard it: check that release by hand before merging. The k3s version gets its own pull request, since a bump is a cluster upgrade. The configuration is in [`renovate.json5`](renovate.json5).
+**On the server**, Debian's updates are installed every day: its security archive, and the point releases of Debian 13. When one asks for a restart, the server restarts at the next 04:00 UTC and **is down for a moment**, with everything that it serves. The hour is `updates_reboot_time`, in `ansible/inventory/`, in UTC and in quotes.
+
+When an update also changes a file in `/etc` that was changed on the server, such as one that the hardening wrote, the update is installed and **the server's file is kept**. Debian's new version of the file is next to it, in `<file>.dpkg-dist`, or in `sshd_config.ucf-dist` for the one of the SSH server.
+
+Not every update asks for a restart. After an update of a library or of systemd, a service that already runs can keep the old code until the next restart of the server. This is accepted: no package, such as `needrestart`, is added to look for these services.
+
+**In this repository**, Renovate opens grouped pull requests once a week (GitHub Actions, container images, Terraform providers, Ansible collections, tools), only for releases at least 7 days old, and never automerges them. Security fixes are the exception: when GitHub vulnerability alerts report an advisory for a pinned dependency, Renovate's `vulnerabilityAlerts` defaults open its pull request at once, on its own, whatever the release's age, so the 7-day delay does not guard it: check that release by hand before merging. The k3s version gets its own pull request, since a bump is a cluster upgrade. The configuration is in [`renovate.json5`](renovate.json5).
 
 On a pull request of Ansible collections, run `task update-collections` on its branch and commit `ansible/requirements.sha256`: Renovate changes the versions, not the hashes. Until then, `task test-ansible` fails.
 

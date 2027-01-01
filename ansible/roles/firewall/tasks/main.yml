@@ -1,0 +1,45 @@
+---
+# The first role of the playbook: the installs of the next ones use the same lists.
+- name: Install nftables
+  ansible.builtin.apt:
+    name: nftables
+    install_recommends: false
+    update_cache: true
+    cache_valid_time: 86400
+
+# It runs `flush ruleset` when it starts and when it stops, which would wipe the
+# rules of k3s.
+- name: Mask the nftables service of Debian
+  ansible.builtin.systemd_service:
+    name: nftables.service
+    masked: true
+
+- name: Copy the rules
+  ansible.builtin.copy:
+    src: firewall.nft
+    dest: /etc/firewall.nft
+    mode: "0644"
+    validate: /usr/sbin/nft --check --file %s
+
+# At each run, so that a rule changed by hand is put back, and reported.
+- name: Load the rules
+  ansible.builtin.shell: |
+    before="$(/usr/sbin/nft list table inet firewall 2>/dev/null)"
+    /usr/sbin/nft -f /etc/firewall.nft || exit 1
+    after="$(/usr/sbin/nft list table inet firewall)" || exit 1
+    [ "$before" = "$after" ] || echo changed
+  register: firewall_load
+  changed_when: firewall_load.stdout == "changed"
+
+- name: Copy the service that loads the rules at boot
+  ansible.builtin.copy:
+    src: firewall.service
+    dest: /etc/systemd/system/firewall.service
+    mode: "0644"
+
+- name: Enable the service
+  ansible.builtin.systemd_service:
+    name: firewall.service
+    enabled: true
+    state: started
+    daemon_reload: true

@@ -1,0 +1,3 @@
+# Lets shellcheck read a file that a script sources, even when it is not given
+# that file: a commit of one script, or pre-commit's batches, would fail.
+external-sources=true

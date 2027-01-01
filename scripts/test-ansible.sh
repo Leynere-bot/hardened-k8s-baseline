@@ -1,29 +1,159 @@
 #!/usr/bin/env bash
-# Installs the collections and runs the playbook in a Debian 13 container, with
-# the ansible-core of Debian, as on the server. Needs Docker and the network.
+# Sets up a Debian 13 container as the server: installs the collections, then
+# runs the playbook with the ansible-core of Debian: once where it fails near its
+# end, then twice. The last run has to change nothing. Then restarts it and tests
+# it. Needs Docker and the network.
 set -euo pipefail
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-image="$(docker build --quiet "$repo/ansible/test")"
-options=(--rm --volume "$repo/ansible.cfg:/repo/ansible.cfg:ro"
-  --volume "$repo/ansible:/repo/ansible:ro" --volume "$repo/scripts:/repo/scripts:ro")
-# The certificates of a proxy that reads HTTPS, such as the one of the agent sandbox.
+folder="$repo/ansible/test"
+image="$(docker build --quiet "$folder")"
+base="$(sed -n 's/^FROM //p' "$folder/Dockerfile")"
+# SYS_ADMIN gives rights on this machine. Only the pinned base image and
+# container.sh have them: they put the server, with the packages and the
+# collections, in a user namespace, where root has none.
+options=(--cap-add SYS_ADMIN --security-opt apparmor=unconfined
+  --security-opt systempaths=unconfined --cgroupns private --tmpfs /run
+  --volume /server --volume "$folder:/test:ro")
 if [[ -n "${SSL_CERT_FILE:-}" ]]; then
-  options+=(--volume "$SSL_CERT_FILE:/proxy.crt:ro" --env SSL_CERT_FILE=/proxy.crt)
+  options+=(--env SSL_CERT_FILE=/proxy.crt)
 fi
 
-docker run "${options[@]}" "$image" bash -euc '
-  cp -r /repo /work
-  cd /work
-  rm -rf ansible/collections
-  ansible --version | head -n 1
-  bash scripts/collections.sh install
-  play() { ansible-playbook -i ansible/inventory/example.yml ansible/site.yml; }
-  play
+server="$(docker run --detach "${options[@]}" "$base" bash /test/container.sh)"
+trap 'docker rm --force --volumes "$server" >/dev/null' EXIT
 
-  # The same playbook has to fail when a collection needs a newer Ansible.
+# Before the server starts: a command on its files, with the rights of its root.
+prepare() {
+  # shellcheck disable=SC2016
+  docker exec --interactive "$server" bash -euc '
+    until [[ -s /run/holder.pid ]]; do sleep 0.1; done
+    exec nsenter --user --target "$(cat /run/holder.pid)" \
+      bash -euo pipefail -c "umask 022; cd /server; $1"' - "$1"
+}
+
+# `docker exec` can start with umask 0, and sudo refuses a file that everyone can write.
+inside() {
+  # shellcheck disable=SC2016
+  docker exec "$server" bash -euc '
+    exec nsenter --all --target "$(cat /run/server.pid)" \
+      bash -euo pipefail -c "umask 022; cd /work; $1"' - "$1"
+}
+
+booted() {
+  local state='' pid address gateway
+  for _ in {1..60}; do
+    state="$(inside 'systemctl is-system-running' 2>/dev/null || true)"
+    if [[ "$state" == running || "$state" == degraded ]]; then break; fi
+    sleep 1
+  done
+  if [[ "$state" != running && "$state" != degraded ]]; then
+    docker logs "$server" >&2
+    echo "FAIL systemd did not start within 60 s: ${state:-no answer}" >&2
+    return 1
+  fi
+  # The server cannot take the network card of Docker: it is given to it.
+  # ip opens /proc/<pid>/ns/net, a file of a process that no AppArmor profile
+  # confines. Docker's default profile refuses that, where AppArmor is on, as on
+  # GitHub's runner.
+  pid="$(docker exec "$server" cat /run/server.pid)"
+  docker run --rm --network "container:$server" --pid "container:$server" \
+    --cap-drop ALL --cap-add NET_ADMIN --security-opt apparmor=unconfined \
+    "$image" ip link set eth0 netns "$pid"
+  read -r address gateway < <(docker inspect --format \
+    '{{range .NetworkSettings.Networks}}{{.IPAddress}}/{{.IPPrefixLen}} {{.Gateway}}{{end}}' "$server")
+  inside "ip address add $address dev eth0; ip link set eth0 up; ip route add default via $gateway"
+}
+
+# molecule_yml is the switch of os_hardening that leaves auditd alone: it cannot
+# start in a container.
+play='ansible-playbook -i ansible/inventory/example.yml ansible/site.yml \
+  --extra-vars "{\"molecule_yml\": {\"driver\": {\"name\": \"docker\"}}}"'
+# One role alone: its name follows.
+role='ansible node -i ansible/inventory/example.yml --playbook-dir ansible --become \
+  --module-name include_role --args'
+
+docker run --rm "$image" tar -c -C / --exclude=./.dockerenv --exclude='./dev/*' \
+  --exclude='./proc/*' --exclude='./sys/*' . | prepare 'tar -x; mkdir work'
+tar -c -C "$repo" --exclude=ansible/collections ansible.cfg ansible scripts |
+  prepare 'tar -x -C work --no-same-owner --no-same-permissions'
+# The certificates of a proxy that reads HTTPS, such as the one of the agent sandbox.
+if [[ -n "${SSL_CERT_FILE:-}" ]]; then prepare 'cat >proxy.crt' <"$SSL_CERT_FILE"; fi
+docker exec "$server" touch /filled
+booted
+
+# Of the machine, and not the copy: a new proc has the real ones.
+inside '
+  mount -t proc proc /mnt
+  if [[ ! -e /mnt/sys/kernel/core_pattern || -w /mnt/sys/kernel/core_pattern ]]; then
+    echo "FAIL root in the server can change the kernel of this machine" >&2
+    exit 1
+  fi
+  umount /mnt
+  echo "ok   root in the server cannot change the kernel of this machine"
+'
+
+inside 'ansible --version | head -n 1; bash scripts/collections.sh install'
+
+inside 'bash ansible/test/access.sh before'
+
+inside '
+  if '"$play"' --extra-vars updates_reboot_time=25:00 >/tmp/out 2>&1 ||
+    ! grep -q "updates_reboot_time has to be a time in quotes" /tmp/out ||
+    ! grep -qw "changed=0" /tmp/out; then
+    cat /tmp/out
+    echo "FAIL a wrong hour for the reboot is not refused before the first change" >&2
+    exit 1
+  fi
+  echo "ok   a wrong hour for the reboot is refused, before the first change"
+'
+
+# The last role cannot install its package. What the roles before it changed has
+# to be in use all the same: the next run does not see that a restart is missing.
+inside '
+  printf "Package: unattended-upgrades\nPin: version *\nPin-Priority: -1\n" \
+    >/etc/apt/preferences.d/test
+  if '"$play"' >/tmp/out 2>&1 || ! grep -A 1 "^TASK" /tmp/out | tail -n 2 |
+    grep -q "updates : Install unattended-upgrades"; then
+    cat /tmp/out
+    echo "FAIL the playbook does not fail at the install of unattended-upgrades" >&2
+    exit 1
+  fi
+  rm /etc/apt/preferences.d/test
+'
+inside 'bash ansible/test/access.sh failed'
+
+inside "$play"
+second="$(inside "$play" 2>&1)" || { echo "$second"; exit 1; }
+recap="$(sed -n '/^PLAY RECAP/,$p' <<<"$second")"
+echo "$recap"
+if ! grep -qw "changed=0" <<<"$recap" || ! grep -qw "failed=0" <<<"$recap"; then
+  awk '/^TASK/ { task = $0 } /^changed:/ && task { print task; task = "" }' <<<"$second"
+  echo "FAIL the second run of the playbook is not without a change" >&2
+  exit 1
+fi
+echo "ok   the second run of the playbook changes nothing"
+
+docker restart "$server" >/dev/null
+booted
+inside 'bash ansible/test/access.sh after'
+inside 'bash ansible/test/updates.sh'
+inside 'bash ansible/test/network.sh'
+
+inside '
+  nft delete table inet firewall
+  '"$role"' name=firewall >/tmp/out 2>&1 || { cat /tmp/out; exit 1; }
+  if ! grep -c "| CHANGED" /tmp/out | grep -qx 1 || ! nft list table inet firewall >/dev/null; then
+    cat /tmp/out
+    echo "FAIL Ansible does not put back a table deleted by hand, or does not report it" >&2
+    exit 1
+  fi
+  echo "ok   Ansible puts back a table deleted by hand, and reports it"
+'
+
+# The same playbook has to fail when a collection needs a newer Ansible.
+inside '
   echo "requires_ansible: \">=99\"" >ansible/collections/ansible_collections/ansible/posix/meta/runtime.yml
-  if play >/tmp/out 2>&1 || ! grep -q "ansible.posix does not support Ansible version" /tmp/out; then
+  if '"$play"' >/tmp/out 2>&1 || ! grep -q "ansible.posix does not support Ansible version" /tmp/out; then
     cat /tmp/out
     echo "FAIL a collection that needs a newer Ansible is not refused" >&2
     exit 1

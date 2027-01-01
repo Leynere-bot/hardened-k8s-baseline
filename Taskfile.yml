@@ -78,7 +78,7 @@ tasks:
       - bash scripts/test-collections.sh
 
   test-ansible:
-    desc: Run the playbook in a Debian 13 container, with Debian's Ansible (needs Docker)
+    desc: Set up a Debian 13 container as the server, with Debian's Ansible, and test it (needs Docker)
     cmds:
       - bash scripts/test-ansible.sh
 

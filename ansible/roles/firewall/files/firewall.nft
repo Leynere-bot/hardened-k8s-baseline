@@ -1,0 +1,28 @@
+# Closes every port. The first-boot script loads this same file, before Ansible.
+# It replaces its own table only: k3s keeps its rules in others, so never
+# `flush ruleset`. The first line makes the second one work on a new server.
+table inet firewall
+delete table inet firewall
+
+table inet firewall {
+  # The pods and the services of k3s, from its own interfaces only.
+  chain cluster {
+    iifname { "cni0", "flannel.1" } ip saddr { 10.42.0.0/16, 10.43.0.0/16 } accept
+  }
+
+  chain input {
+    type filter hook input priority filter; policy drop;
+    iif "lo" accept
+    ct state established,related accept
+    icmp type { destination-unreachable, time-exceeded, parameter-problem } accept
+    icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem, nd-neighbor-solicit, nd-neighbor-advert, nd-router-advert, mld-listener-query } accept
+    jump cluster
+  }
+
+  # Kubernetes redirects service ports before the input chain, which never sees them.
+  chain forward {
+    type filter hook forward priority filter; policy drop;
+    ct state established,related accept
+    jump cluster
+  }
+}
