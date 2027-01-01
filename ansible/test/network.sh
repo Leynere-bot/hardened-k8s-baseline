@@ -10,7 +10,9 @@ rules="$here/../roles/firewall/files/firewall.nft"
 # shellcheck source=ansible/test/expect.sh
 source "$here/expect.sh"
 listeners=()
-trap 'kill "${listeners[@]}" 2>/dev/null || true; rm -rf "$tmp"' EXIT
+# Each listener is the child of a shell that `from` runs in: killing that shell
+# alone would leave it running.
+trap 'pkill -P "$(IFS=, && echo "${listeners[*]}")" 2>/dev/null || true; rm -rf "$tmp"' EXIT
 
 # from <server|outside|pod> <command...>
 from() {
