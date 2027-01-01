@@ -131,13 +131,14 @@ The default account keeps its `sudo` without a password ([ADR 0001](docs/adr/000
 
 `task test-ansible` checks that:
 
+- root in the server cannot change the kernel of the machine that runs the test;
 - the second run of the playbook changes nothing;
 - after a restart, no TCP port answers from another network namespace, nor does the UDP port of the test, while a stand-in for a pod gets out. Without the firewall, the same ports answer;
 - the default account logs in with its key and uses `sudo`, even with an expired password, and root and passwords are refused;
 - a reboot that an update needs is scheduled for 04:00 UTC;
 - a collection that needs a newer Ansible than Debian's is refused.
 
-The container writes the settings of the kernel on a copy, but for those of the network, so the test never changes the machine that runs it. Three things are only seen on the server: auditd, which cannot start in a container, a real reboot, and SSH through Access.
+The server of the test runs in a user namespace, as with a rootless Docker: root there, and so a package or a collection, has no right on the machine that runs the test. It writes the settings of the kernel on a copy, but for those of the network, which are its own. Three things are only seen on the server: auditd, which cannot start in a container, a real reboot, and SSH through Access.
 
 ## Updates
 

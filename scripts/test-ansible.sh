@@ -5,34 +5,58 @@
 set -euo pipefail
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-image="$(docker build --quiet "$repo/ansible/test")"
-# What systemd needs, and no --privileged: the container could then change the
-# kernel of this machine. ansible/test/init.sh says what it writes instead.
-options=(--cap-add NET_ADMIN --cap-add SYS_ADMIN --security-opt apparmor=unconfined
-  --cgroupns private --tmpfs /run --tmpfs /run/lock --tmpfs /tmp:exec
-  --volume "$repo/ansible.cfg:/repo/ansible.cfg:ro"
-  --volume "$repo/ansible:/repo/ansible:ro" --volume "$repo/scripts:/repo/scripts:ro")
-# The certificates of a proxy that reads HTTPS, such as the one of the agent sandbox.
+folder="$repo/ansible/test"
+image="$(docker build --quiet "$folder")"
+base="$(sed -n 's/^FROM //p' "$folder/Dockerfile")"
+# SYS_ADMIN gives rights on this machine. Only the pinned base image and
+# container.sh have them: they put the server, with the packages and the
+# collections, in a user namespace, where root has none.
+options=(--cap-add SYS_ADMIN --security-opt apparmor=unconfined
+  --security-opt systempaths=unconfined --cgroupns private --tmpfs /run
+  --volume /server --volume "$folder:/test:ro")
 if [[ -n "${SSL_CERT_FILE:-}" ]]; then
-  options+=(--volume "$SSL_CERT_FILE:/proxy.crt:ro" --env SSL_CERT_FILE=/proxy.crt)
+  options+=(--env SSL_CERT_FILE=/proxy.crt)
 fi
 
-server="$(docker run --detach "${options[@]}" "$image")"
-trap 'docker rm --force "$server" >/dev/null' EXIT
+server="$(docker run --detach "${options[@]}" "$base" bash /test/container.sh)"
+trap 'docker rm --force --volumes "$server" >/dev/null' EXIT
+
+# Before the server starts: a command on its files, with the rights of its root.
+prepare() {
+  # shellcheck disable=SC2016
+  docker exec --interactive "$server" bash -euc '
+    until [[ -s /run/holder.pid ]]; do sleep 0.1; done
+    exec nsenter --user --target "$(cat /run/holder.pid)" \
+      bash -euo pipefail -c "umask 022; cd /server; $1"' - "$1"
+}
 
 # `docker exec` can start with umask 0, and sudo refuses a file that everyone can write.
-inside() { docker exec "$server" bash -euo pipefail -c "umask 022; cd /work; $1"; }
+inside() {
+  # shellcheck disable=SC2016
+  docker exec "$server" bash -euc '
+    exec nsenter --all --target "$(cat /run/server.pid)" \
+      bash -euo pipefail -c "umask 022; cd /work; $1"' - "$1"
+}
 
 booted() {
-  local state=
+  local state='' pid address gateway
   for _ in {1..60}; do
-    state="$(docker exec "$server" systemctl is-system-running 2>/dev/null || true)"
-    if [[ "$state" == running || "$state" == degraded ]]; then return; fi
+    state="$(inside 'systemctl is-system-running' 2>/dev/null || true)"
+    if [[ "$state" == running || "$state" == degraded ]]; then break; fi
     sleep 1
   done
-  docker logs "$server" >&2
-  echo "FAIL systemd did not start within 60 s: ${state:-no answer}" >&2
-  return 1
+  if [[ "$state" != running && "$state" != degraded ]]; then
+    docker logs "$server" >&2
+    echo "FAIL systemd did not start within 60 s: ${state:-no answer}" >&2
+    return 1
+  fi
+  # The server cannot take the network card of Docker: it is given to it.
+  pid="$(docker exec "$server" cat /run/server.pid)"
+  docker run --rm --network "container:$server" --pid "container:$server" \
+    --cap-drop ALL --cap-add NET_ADMIN "$image" ip link set eth0 netns "$pid"
+  read -r address gateway < <(docker inspect --format \
+    '{{range .NetworkSettings.Networks}}{{.IPAddress}}/{{.IPPrefixLen}} {{.Gateway}}{{end}}' "$server")
+  inside "ip address add $address dev eth0; ip link set eth0 up; ip route add default via $gateway"
 }
 
 # molecule_yml is the switch of os_hardening that leaves auditd alone: it cannot
@@ -43,9 +67,27 @@ play='ansible-playbook -i ansible/inventory/example.yml ansible/site.yml \
 role='ansible node -i ansible/inventory/example.yml --playbook-dir ansible --become \
   --module-name include_role --args'
 
+docker run --rm "$image" tar -c -C / --exclude=./.dockerenv --exclude='./dev/*' \
+  --exclude='./proc/*' --exclude='./sys/*' . | prepare 'tar -x; mkdir work'
+tar -c -C "$repo" --exclude=ansible/collections ansible.cfg ansible scripts |
+  prepare 'tar -x -C work --no-same-owner --no-same-permissions'
+# The certificates of a proxy that reads HTTPS, such as the one of the agent sandbox.
+if [[ -n "${SSL_CERT_FILE:-}" ]]; then prepare 'cat >proxy.crt' <"$SSL_CERT_FILE"; fi
+docker exec "$server" touch /filled
 booted
-docker exec "$server" bash -c 'umask 022; cp -r /repo /work'
-inside 'rm -rf ansible/collections; ansible --version | head -n 1; bash scripts/collections.sh install'
+
+# Of the machine, and not the copy: a new proc has the real ones.
+inside '
+  mount -t proc proc /mnt
+  if [[ ! -e /mnt/sys/kernel/core_pattern || -w /mnt/sys/kernel/core_pattern ]]; then
+    echo "FAIL root in the server can change the kernel of this machine" >&2
+    exit 1
+  fi
+  umount /mnt
+  echo "ok   root in the server cannot change the kernel of this machine"
+'
+
+inside 'ansible --version | head -n 1; bash scripts/collections.sh install'
 
 inside 'bash ansible/test/access.sh before'
 inside "$play"

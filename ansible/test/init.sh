@@ -1,35 +1,31 @@
 #!/usr/bin/env bash
-# The first process of the container of `task test-ansible`, at each start: puts
-# a copy over the settings of the kernel, then starts systemd. So a role can
-# write them, and the machine that runs the test keeps its own.
+# Starts systemd on the files of the server, in /server. container.sh runs it in
+# the namespaces of the server.
 set -euo pipefail
 umask 022
 
-# With this file, os_hardening takes the server for a container and skips every sysctl.
-rm -f /.dockerenv
-# Docker mounts it read-only, and systemd writes there.
-mount -o remount,rw /sys/fs/cgroup
+mount --bind /server /server
+cd /server
+mount -t proc proc proc
+mount -t sysfs -o ro sysfs sys
+mount -t cgroup2 cgroup2 sys/fs/cgroup
+mount -t tmpfs -o mode=755 tmpfs dev
+for device in null zero full random urandom tty; do
+  touch "dev/$device"
+  mount --bind "/dev/$device" "dev/$device"
+done
+ln -s /proc/self/fd dev/fd
+ln -s pts/ptmx dev/ptmx
+mkdir dev/pts dev/shm
+mount -t devpts -o newinstance,ptmxmode=0666,mode=620 devpts dev/pts
+mount -t tmpfs tmpfs dev/shm
+mount -t tmpfs -o mode=755 tmpfs run
 
-rm -rf --one-file-system /stand-in
-mkdir -p /stand-in/proc
+# The network settings are the real ones: they belong to the server only.
 for part in kernel fs vm; do
-  # Some keys can only be written: cp reports them, and copies the others.
-  cp -R "/proc/sys/$part" "/stand-in/$part" 2>/dev/null || true
-done
-# Debian's kernel has these keys, and the one of this machine may not. Without
-# them, Ansible would report a change at each run.
-mkdir -p /stand-in/kernel/yama
-for key in kexec_load_disabled sysrq yama/ptrace_scope unprivileged_userns_clone; do
-  [[ -e "/stand-in/kernel/$key" ]] || echo 0 >"/stand-in/kernel/$key"
-done
-for part in kernel fs vm; do
-  mount --bind "/stand-in/$part" "/proc/sys/$part"
+  mount --bind "/run/stand-in/$part" "proc/sys/$part"
 done
 
-# The network settings are the real ones: they belong to this container only.
-# Docker mounts them read-only, and a new proc has them writable.
-mount -t proc proc /stand-in/proc
-mount --bind /stand-in/proc/sys/net /proc/sys/net
-umount /stand-in/proc
-
-exec /sbin/init
+# As switch_root does: Docker's seccomp profile refuses pivot_root.
+mount --move . /
+exec chroot . /sbin/init
