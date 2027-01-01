@@ -26,6 +26,8 @@ state=/root/cloudflared
 log=/root/ansible.log
 # The address that test-ansible.sh gives to the playbook.
 releases=/srv/cloudflared
+# A hash that no file has.
+zeros="$(printf '0%.0s' {1..64})"
 # shellcheck source=ansible/test/expect.sh
 source "$here/expect.sh"
 
@@ -248,7 +250,7 @@ else
   expect "another version: no restart the next time" 0 restarts 0 "${role[@]}" "$with_restart"
   expect "another version: it runs" 0 started 3 3 4
 
-  pin 5 "$(printf '0%.0s' {1..64})"
+  pin 5 "$zeros"
   expect "a wrong hash: refused, with the same binary and the same process" 2 \
     same says 'checksum' "${role[@]}" "$with_restart"
   pin 4
@@ -276,7 +278,7 @@ if [[ "$mode" == after ]]; then
   cp "$state"/{version.env,cloudflared.service} "$files/"
 
   # The task that follows a new version, on the real releases.
-  sed -i "s/^CLOUDFLARED_SHA256=.*/CLOUDFLARED_SHA256=$(printf '0%.0s' {1..64})/" "$files/version.env"
+  sed -i "s/^CLOUDFLARED_SHA256=.*/CLOUDFLARED_SHA256=$zeros/" "$files/version.env"
   expect "task update-cloudflared: it works" 0 bash scripts/cloudflared.sh
   expect "task update-cloudflared: it writes the pinned hash, and nothing else" 0 \
     diff "$state/version.env" "$files/version.env"
