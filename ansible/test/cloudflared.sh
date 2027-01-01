@@ -274,6 +274,21 @@ no_token "$mode"
 
 if [[ "$mode" == after ]]; then
   cp "$state"/{version.env,cloudflared.service} "$files/"
+
+  # The task that follows a new version, on the real releases.
+  sed -i "s/^CLOUDFLARED_SHA256=.*/CLOUDFLARED_SHA256=$(printf '0%.0s' {1..64})/" "$files/version.env"
+  expect "task update-cloudflared: it works" 0 bash scripts/cloudflared.sh
+  expect "task update-cloudflared: it writes the pinned hash, and nothing else" 0 \
+    diff "$state/version.env" "$files/version.env"
+  sed -i 's/^CLOUDFLARED_VERSION=.*/CLOUDFLARED_VERSION=0.0.0/' "$files/version.env"
+  cp "$files/version.env" "$tmp/no-release.env"
+  # 22: curl got an error from the server, such as 404.
+  expect "task update-cloudflared: a version without a release is refused" 22 \
+    bash scripts/cloudflared.sh
+  expect "task update-cloudflared: then it changes nothing" 0 \
+    diff "$tmp/no-release.env" "$files/version.env"
+  cp "$state/version.env" "$files/"
+
   # shellcheck source=ansible/roles/cloudflared/files/version.env
   source "$files/version.env"
   expect "the pinned hash is the one of the real release" 0 \

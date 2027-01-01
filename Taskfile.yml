@@ -72,6 +72,11 @@ tasks:
     cmds:
       - bash scripts/collections.sh update
 
+  update-cloudflared:
+    desc: Write the hash of cloudflared, after a change of its version
+    cmds:
+      - bash scripts/cloudflared.sh
+
   test-collections:
     desc: Test the install of the collections on invented ones, without the network
     cmds:
