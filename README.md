@@ -137,6 +137,7 @@ The default account keeps its `sudo` without a password ([ADR 0001](docs/adr/000
 - once the playbook has succeeded, running it again changes nothing;
 - after a restart, no TCP port answers from another network namespace, nor does the UDP port of the test, while a stand-in for a pod gets out. Without the firewall, the same ports answer;
 - the default account logs in with its key and uses `sudo`, even with an expired password, and root and passwords are refused;
+- an update that also changes a file of the server is installed, and the server's file is kept;
 - a reboot that an update needs is scheduled for 04:00 UTC;
 - a collection that needs a newer Ansible than Debian's is refused.
 
@@ -146,7 +147,9 @@ The server of the test runs in a user namespace, as with a rootless Docker: root
 
 **On the server**, Debian's updates are installed every day: its security archive, and the point releases of Debian 13. When one asks for a restart, the server restarts at the next 04:00 UTC and **is down for a moment**, with everything that it serves. The hour is `updates_reboot_time`, in `ansible/inventory/`, in UTC and in quotes.
 
-Not every update asks for one. After an update of a library or of systemd, a service that already runs can keep the old code until the next restart of the server. This is accepted: no package, such as `needrestart`, is added to look for these services.
+When an update also changes a file in `/etc` that was changed on the server, such as one that the hardening wrote, the update is installed and **the server's file is kept**. Debian's new version of the file is next to it, in `<file>.dpkg-dist`.
+
+Not every update asks for a restart. After an update of a library or of systemd, a service that already runs can keep the old code until the next restart of the server. This is accepted: no package, such as `needrestart`, is added to look for these services.
 
 **In this repository**, Renovate opens grouped pull requests once a week (GitHub Actions, container images, Terraform providers, Ansible collections, tools), only for releases at least 7 days old, and never automerges them. Security fixes are the exception: when GitHub vulnerability alerts report an advisory for a pinned dependency, Renovate's `vulnerabilityAlerts` defaults open its pull request at once, on its own, whatever the release's age, so the 7-day delay does not guard it: check that release by hand before merging. The k3s version gets its own pull request, since a bump is a cluster upgrade. The configuration is in [`renovate.json5`](renovate.json5).
 

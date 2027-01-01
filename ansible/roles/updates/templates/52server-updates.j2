@@ -6,3 +6,7 @@ APT::Periodic::Unattended-Upgrade "1";
 // When an update needs a restart, the server restarts at the next hour given here, in UTC.
 Unattended-Upgrade::Automatic-Reboot "true";
 Unattended-Upgrade::Automatic-Reboot-Time "{{ updates_reboot_time }}";
+
+// Debian's update of a file that the hardening changed, such as one of SSH: the
+// server's file is kept. Without these, unattended-upgrades holds the package back.
+DPkg::Options { "--force-confdef"; "--force-confold"; };
