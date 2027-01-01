@@ -98,7 +98,7 @@ rm "$source_list" "$source_allowed"
 expect "without a need for a restart: the updates run" 0 unattended-upgrade
 expect "without a need for a restart: none is scheduled" 1 test -e "$scheduled"
 touch "$required"
-expect "when an update needs a restart: the updates run" 0 unattended-upgrade
-expect "when an update needs a restart: it is scheduled for 04:00 UTC" 0 reboot_at 04:00
+expect "when an update asks for a restart: the updates run" 0 unattended-upgrade
+expect "when an update asks for a restart: it is scheduled for 04:00 UTC" 0 reboot_at 04:00
 
 finish update

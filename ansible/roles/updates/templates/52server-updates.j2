@@ -3,7 +3,8 @@
 APT::Periodic::Update-Package-Lists "1";
 APT::Periodic::Unattended-Upgrade "1";
 
-// When an update needs a restart, the server restarts at the next hour given here, in UTC.
+// When an update asks for a restart, the server restarts at the next hour given here, in UTC.
+// Not every one does: see "Updates" in the README.
 Unattended-Upgrade::Automatic-Reboot "true";
 Unattended-Upgrade::Automatic-Reboot-Time "{{ updates_reboot_time }}";
 
