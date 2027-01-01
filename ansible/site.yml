@@ -50,3 +50,7 @@
         # Without it, the role makes a new RSA key. `task rebuild` records the host
         # key, and requires the same one from there on.
         ssh_host_key_files: [/etc/ssh/ssh_host_ed25519_key]
+
+    - name: Install the updates of Debian every day
+      ansible.builtin.import_role:
+        name: updates

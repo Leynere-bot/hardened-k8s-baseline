@@ -64,6 +64,9 @@ max_age() { getent shadow "$1" | cut -d: -f5; }
 host_keys() { ssh-keyscan 127.0.0.1 2>/dev/null | grep -v '^#'; }
 
 if [[ "$mode" == before ]]; then
+  # Not UTC, for updates.sh: the playbook has to set it.
+  ln -sf /usr/share/zoneinfo/Europe/Paris /etc/localtime
+
   # As cloud-init makes it: a locked password, a key, and sudo without a password.
   useradd --uid 1000 --create-home --shell /bin/bash debian
   echo 'debian ALL=(ALL) NOPASSWD:ALL' >/etc/sudoers.d/90-cloud-init-users

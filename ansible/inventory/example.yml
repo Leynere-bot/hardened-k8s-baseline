@@ -4,3 +4,6 @@ server:
   hosts:
     node:
       ansible_connection: local
+      # When the server restarts, if an update needs it. In UTC, and in quotes:
+      # without them, YAML reads 22:00 as a number.
+      updates_reboot_time: "04:00"

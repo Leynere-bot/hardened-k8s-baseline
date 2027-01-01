@@ -59,6 +59,7 @@ echo "ok   the second run of the playbook changes nothing"
 docker restart "$server" >/dev/null
 booted
 inside 'bash ansible/test/access.sh after'
+inside 'bash ansible/test/updates.sh'
 inside 'bash ansible/test/network.sh'
 
 inside '
@@ -71,6 +72,17 @@ inside '
     exit 1
   fi
   echo "ok   Ansible puts back a table deleted by hand, and reports it"
+'
+
+inside '
+  if ansible node -i ansible/inventory/example.yml --playbook-dir ansible --become \
+    --module-name include_role --args name=updates --extra-vars updates_reboot_time=25:00 \
+    >/tmp/out 2>&1 || ! grep -q "updates_reboot_time has to be a time in quotes" /tmp/out; then
+    cat /tmp/out
+    echo "FAIL a wrong hour for the reboot is not refused" >&2
+    exit 1
+  fi
+  echo "ok   a wrong hour for the reboot is refused"
 '
 
 # The same playbook has to fail when a collection needs a newer Ansible.
