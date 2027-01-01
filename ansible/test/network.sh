@@ -7,24 +7,10 @@ set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 rules="$here/../roles/firewall/files/firewall.nft"
-tmp="$(mktemp -d)"
+# shellcheck source=ansible/test/expect.sh
+source "$here/expect.sh"
 listeners=()
 trap 'kill "${listeners[@]}" 2>/dev/null || true; rm -rf "$tmp"' EXIT
-failures=0
-
-# expect <name> <wanted exit> <command...>
-expect() {
-  local name="$1" want="$2" got=0
-  shift 2
-  "$@" >"$tmp/out" 2>&1 || got=$?
-  if [[ "$got" == "$want" ]]; then
-    echo "ok   $name"
-  else
-    echo "FAIL $name (exit $got, wanted $want)"
-    sed 's/^/  | /' "$tmp/out"
-    failures=$((failures + 1))
-  fi
-}
 
 # from <server|outside|pod> <command...>
 from() {
@@ -178,8 +164,4 @@ expect "the server reaches itself over IPv4" 0 probe server tcp 127.0.0.1 6443
 expect "the server reaches itself over IPv6" 0 probe server tcp ::1 6443
 expect "the server reaches the pod" 0 probe server tcp 10.42.0.2 80
 
-if ((failures > 0)); then
-  echo "$failures network test(s) failed" >&2
-  exit 1
-fi
-echo "all network tests passed"
+finish network

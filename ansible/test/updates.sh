@@ -4,25 +4,12 @@
 # is only scheduled here, then cancelled.
 set -euo pipefail
 
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 required=/run/reboot-required
 scheduled=/run/systemd/shutdown/scheduled
-tmp="$(mktemp -d)"
+# shellcheck source=ansible/test/expect.sh
+source "$here/expect.sh"
 trap 'shutdown -c; rm -rf "$required" "$tmp"' EXIT
-failures=0
-
-# expect <name> <wanted exit> <command...>
-expect() {
-  local name="$1" want="$2" got=0
-  shift 2
-  "$@" >"$tmp/out" 2>&1 || got=$?
-  if [[ "$got" == "$want" ]]; then
-    echo "ok   $name"
-  else
-    echo "FAIL $name (exit $got, wanted $want)"
-    sed 's/^/  | /' "$tmp/out"
-    failures=$((failures + 1))
-  fi
-}
 
 # runs <timer>: now, and after a restart.
 runs() { systemctl is-enabled "$1" && systemctl is-active "$1"; }
@@ -68,8 +55,4 @@ touch "$required"
 expect "when an update needs a restart: the updates run" 0 unattended-upgrade
 expect "when an update needs a restart: it is scheduled for 04:00 UTC" 0 reboot_at 04:00
 
-if ((failures > 0)); then
-  echo "$failures update test(s) failed" >&2
-  exit 1
-fi
-echo "all update tests passed"
+finish update

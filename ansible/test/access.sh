@@ -15,23 +15,9 @@ if [[ "$mode" != before && "$mode" != after ]]; then
   exit 2
 fi
 state=/root/access
-tmp="$(mktemp -d)"
-trap 'rm -rf "$tmp"' EXIT
-failures=0
-
-# expect <name> <wanted exit> <command...>
-expect() {
-  local name="$1" want="$2" got=0
-  shift 2
-  "$@" >"$tmp/out" 2>&1 || got=$?
-  if [[ "$got" == "$want" ]]; then
-    echo "ok   $name"
-  else
-    echo "FAIL $name (exit $got, wanted $want)"
-    sed 's/^/  | /' "$tmp/out"
-    failures=$((failures + 1))
-  fi
-}
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=ansible/test/expect.sh
+source "$here/expect.sh"
 
 # login <account> <ssh option or command>...: with the key, and the host key
 # seen before the hardening. The settings of the server's own client are left out.
@@ -113,8 +99,4 @@ else
     login debian -o PreferredAuthentications=password,keyboard-interactive id -un
 fi
 
-if ((failures > 0)); then
-  echo "$failures access test(s) failed" >&2
-  exit 1
-fi
-echo "all access tests passed"
+finish access
