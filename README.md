@@ -147,7 +147,7 @@ The server of the test runs in a user namespace, as with a rootless Docker: root
 
 **On the server**, Debian's updates are installed every day: its security archive, and the point releases of Debian 13. When one asks for a restart, the server restarts at the next 04:00 UTC and **is down for a moment**, with everything that it serves. The hour is `updates_reboot_time`, in `ansible/inventory/`, in UTC and in quotes.
 
-When an update also changes a file in `/etc` that was changed on the server, such as one that the hardening wrote, the update is installed and **the server's file is kept**. Debian's new version of the file is next to it, in `<file>.dpkg-dist`.
+When an update also changes a file in `/etc` that was changed on the server, such as one that the hardening wrote, the update is installed and **the server's file is kept**. Debian's new version of the file is next to it, in `<file>.dpkg-dist`, or in `sshd_config.ucf-dist` for the one of the SSH server.
 
 Not every update asks for a restart. After an update of a library or of systemd, a service that already runs can keep the old code until the next restart of the server. This is accepted: no package, such as `needrestart`, is added to look for these services.
 

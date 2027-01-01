@@ -52,9 +52,13 @@ booted() {
     return 1
   fi
   # The server cannot take the network card of Docker: it is given to it.
+  # ip opens /proc/<pid>/ns/net, a file of a process that no AppArmor profile
+  # confines. Docker's default profile refuses that, where AppArmor is on, as on
+  # GitHub's runner.
   pid="$(docker exec "$server" cat /run/server.pid)"
   docker run --rm --network "container:$server" --pid "container:$server" \
-    --cap-drop ALL --cap-add NET_ADMIN "$image" ip link set eth0 netns "$pid"
+    --cap-drop ALL --cap-add NET_ADMIN --security-opt apparmor=unconfined \
+    "$image" ip link set eth0 netns "$pid"
   read -r address gateway < <(docker inspect --format \
     '{{range .NetworkSettings.Networks}}{{.IPAddress}}/{{.IPPrefixLen}} {{.Gateway}}{{end}}' "$server")
   inside "ip address add $address dev eth0; ip link set eth0 up; ip route add default via $gateway"
