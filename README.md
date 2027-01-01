@@ -112,7 +112,7 @@ The server runs Debian 13, with Debian's own `ansible-core`. [ADR 0003](docs/adr
 | `task collections` | Downloads the collections of `ansible/requirements.yml`, checks their SHA-256, then installs them in `ansible/collections/` |
 | `task update-collections` | Writes the SHA-256 of each archive in `ansible/requirements.sha256`, after a change of the versions |
 | `task test-collections` | Tests that install on invented collections, without the network |
-| `task test-ansible` | Sets up a Debian 13 container with `ansible/site.yml`, twice, restarts it, then tests it. Needs Docker and the network |
+| `task test-ansible` | Sets up a Debian 13 container with `ansible/site.yml`, after a run that fails on purpose, restarts it, then tests it. Needs Docker and the network |
 
 `task collections` installs nothing when a hash is wrong, missing or left over, and what was installed before stays.
 
@@ -132,7 +132,9 @@ The default account keeps its `sudo` without a password ([ADR 0001](docs/adr/000
 `task test-ansible` checks that:
 
 - root in the server cannot change the kernel of the machine that runs the test;
-- the second run of the playbook changes nothing;
+- a wrong `updates_reboot_time` is refused before the first change;
+- when the playbook fails after the hardening of SSH, the SSH server that runs refuses root already;
+- once the playbook has succeeded, running it again changes nothing;
 - after a restart, no TCP port answers from another network namespace, nor does the UDP port of the test, while a stand-in for a pod gets out. Without the firewall, the same ports answer;
 - the default account logs in with its key and uses `sudo`, even with an expired password, and root and passwords are refused;
 - a reboot that an update needs is scheduled for 04:00 UTC;

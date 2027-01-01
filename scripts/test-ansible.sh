@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Sets up a Debian 13 container as the server: installs the collections, then
-# runs the playbook twice, with the ansible-core of Debian. The second run has to
-# change nothing. Then restarts it and tests it. Needs Docker and the network.
+# runs the playbook with the ansible-core of Debian: once where it fails near its
+# end, then twice. The last run has to change nothing. Then restarts it and tests
+# it. Needs Docker and the network.
 set -euo pipefail
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -90,6 +91,33 @@ inside '
 inside 'ansible --version | head -n 1; bash scripts/collections.sh install'
 
 inside 'bash ansible/test/access.sh before'
+
+inside '
+  if '"$play"' --extra-vars updates_reboot_time=25:00 >/tmp/out 2>&1 ||
+    ! grep -q "updates_reboot_time has to be a time in quotes" /tmp/out ||
+    ! grep -qw "changed=0" /tmp/out; then
+    cat /tmp/out
+    echo "FAIL a wrong hour for the reboot is not refused before the first change" >&2
+    exit 1
+  fi
+  echo "ok   a wrong hour for the reboot is refused, before the first change"
+'
+
+# The last role cannot install its package. What the roles before it changed has
+# to be in use all the same: the next run does not see that a restart is missing.
+inside '
+  pin=/etc/apt/preferences.d/test
+  printf "Package: unattended-upgrades\nPin: version *\nPin-Priority: -1\n" >"$pin"
+  if '"$play"' >/tmp/out 2>&1 || ! grep -A 1 "^TASK" /tmp/out | tail -n 2 |
+    grep -q "updates : Install unattended-upgrades"; then
+    cat /tmp/out
+    echo "FAIL the playbook does not fail at the install of unattended-upgrades" >&2
+    exit 1
+  fi
+  rm "$pin"
+'
+inside 'bash ansible/test/access.sh failed'
+
 inside "$play"
 second="$(inside "$play" 2>&1)" || { echo "$second"; exit 1; }
 recap="$(sed -n '/^PLAY RECAP/,$p' <<<"$second")"
@@ -116,16 +144,6 @@ inside '
     exit 1
   fi
   echo "ok   Ansible puts back a table deleted by hand, and reports it"
-'
-
-inside '
-  if '"$role"' name=updates --extra-vars updates_reboot_time=25:00 \
-    >/tmp/out 2>&1 || ! grep -q "updates_reboot_time has to be a time in quotes" /tmp/out; then
-    cat /tmp/out
-    echo "FAIL a wrong hour for the reboot is not refused" >&2
-    exit 1
-  fi
-  echo "ok   a wrong hour for the reboot is refused"
 '
 
 # The same playbook has to fail when a collection needs a newer Ansible.

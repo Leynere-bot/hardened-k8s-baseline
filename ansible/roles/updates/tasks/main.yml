@@ -1,8 +1,5 @@
 ---
-- name: Check the hour of the reboot
-  ansible.builtin.assert:
-    that: updates_reboot_time is match("^([01][0-9]|2[0-3]):[0-5][0-9]$")
-    fail_msg: 'updates_reboot_time has to be a time in quotes, such as "04:00"'
+# site.yml checks updates_reboot_time before its first change.
 
 # The reboot is scheduled by `shutdown`, which takes the local time.
 - name: Set the clock to UTC

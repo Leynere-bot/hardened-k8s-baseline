@@ -4,14 +4,16 @@
 #
 #   access.sh before   ahead of the playbook: makes the default account as
 #                      cloud-init does, and shows what the hardening has to change
+#   access.sh failed   once the playbook failed after the hardening of SSH, with no
+#                      restart of the container
 #   access.sh after    once the playbook ran and the container restarted
 #
 # The key is made here, and stays in the container.
 set -euo pipefail
 
 mode="${1:-}"
-if [[ "$mode" != before && "$mode" != after ]]; then
-  echo "usage: access.sh before|after" >&2
+if [[ "$mode" != before && "$mode" != failed && "$mode" != after ]]; then
+  echo "usage: access.sh before|failed|after" >&2
   exit 2
 fi
 state=/root/access
@@ -48,6 +50,9 @@ says() {
 sudo_works() { prints root login debian -o BatchMode=yes sudo -n id -un; }
 max_age() { getent shadow "$1" | cut -d: -f5; }
 host_keys() { ssh-keyscan 127.0.0.1 2>/dev/null | grep -v '^#'; }
+root_is_refused() {
+  says "Permission denied (publickey)." login root -o BatchMode=yes id -un
+}
 
 if [[ "$mode" == before ]]; then
   # Not UTC, for updates.sh: the playbook has to set it.
@@ -76,6 +81,9 @@ if [[ "$mode" == before ]]; then
   expect "before: an expired password shuts the default account out" 0 \
     says expired login debian -o BatchMode=yes sudo -n id -un
   chage -d "$changed" -M 99999 debian
+elif [[ "$mode" == failed ]]; then
+  expect "after a failed run: the default account logs in, and uses sudo" 0 sudo_works
+  expect "after a failed run: the SSH server that runs refuses root" 0 root_is_refused
 else
   expect "the password of the default account does not expire" 0 prints 99999 max_age debian
   useradd later
@@ -93,8 +101,7 @@ else
   expect "IP forwarding is on, for the pods" 0 prints 1 cat /proc/sys/net/ipv4/ip_forward
 
   # Last: sshd makes an address wait after a few refusals.
-  expect "root is refused, with the key that worked before" 0 \
-    says "Permission denied (publickey)." login root -o BatchMode=yes id -un
+  expect "root is refused, with the key that worked before" 0 root_is_refused
   expect "passwords are refused" 0 says "Permission denied (publickey)." \
     login debian -o PreferredAuthentications=password,keyboard-interactive id -un
 fi
