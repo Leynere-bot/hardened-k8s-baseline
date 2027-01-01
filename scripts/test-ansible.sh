@@ -44,6 +44,7 @@ booted
 docker exec "$server" bash -c 'umask 022; cp -r /repo /work'
 inside 'rm -rf ansible/collections; ansible --version | head -n 1; bash scripts/collections.sh install'
 
+inside 'bash ansible/test/access.sh before'
 inside "$play"
 second="$(inside "$play" 2>&1)" || { echo "$second"; exit 1; }
 recap="$(sed -n '/^PLAY RECAP/,$p' <<<"$second")"
@@ -57,6 +58,7 @@ echo "ok   the second run of the playbook changes nothing"
 
 docker restart "$server" >/dev/null
 booted
+inside 'bash ansible/test/access.sh after'
 inside 'bash ansible/test/network.sh'
 
 inside '

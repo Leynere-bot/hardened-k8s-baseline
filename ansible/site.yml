@@ -23,3 +23,30 @@
     - name: Close every port
       ansible.builtin.import_role:
         name: firewall
+
+    # The roles of a collection are included, not imported: CI runs ansible-lint
+    # without the collections, and an imported role has to be there.
+    - name: Harden the system
+      ansible.builtin.include_role:
+        name: devsec.hardening.os_hardening
+      vars:
+        # The pods need it, and the role turns it off.
+        sysctl_overwrite:
+          net.ipv4.ip_forward: 1
+        # Debian's own value, for the accounts created later. With the 60 days of
+        # the role, an expired password could shut the maintainer out.
+        os_auth_pw_max_age: 99999
+        # The accounts that are there already keep their own dates.
+        os_user_pw_ageing: false
+        # The firewall is nftables, and ufw is not installed.
+        ufw_manage_defaults: false
+
+    # The role's defaults refuse root and passwords: ansible/test/access.sh checks
+    # it. Its sshd_config reads no other file, such as one left by cloud-init.
+    - name: Harden SSH
+      ansible.builtin.include_role:
+        name: devsec.hardening.ssh_hardening
+      vars:
+        # Without it, the role makes a new RSA key. `task rebuild` records the host
+        # key, and requires the same one from there on.
+        ssh_host_key_files: [/etc/ssh/ssh_host_ed25519_key]

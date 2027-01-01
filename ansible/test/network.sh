@@ -82,9 +82,10 @@ spoof() {
   grep -q "^10.42.0.99 hello$" "$tmp/server.log"
 }
 
-# Everything that could refuse in place of the firewall is off.
+# Everything that could refuse in place of the firewall is off. The playbook has
+# turned on IPv4 forwarding already.
 for setting in ipv6.conf.{all,default}.disable_ipv6=0 ipv4.conf.{all,default}.rp_filter=0 \
-  ipv4.ip_forward=1 ipv6.conf.all.forwarding=1; do
+  ipv6.conf.all.forwarding=1; do
   sysctl -qw "net.$setting"
 done
 
@@ -142,8 +143,9 @@ cp "$tmp/out" "$tmp/firewall"
 
 nft delete table inet firewall
 scan
+# Hardened, SSH listens over IPv4 only.
 expect "without it: the open and redirected ports answer over IPv4" 0 found 4 "22 6443 30080 30443"
-expect "without it: the open and redirected ports answer over IPv6" 0 found 6 "22 6443 30080 30443"
+expect "without it: the open and redirected ports answer over IPv6" 0 found 6 "6443 30080 30443"
 expect "without it: UDP answers over IPv4" 0 probe outside udp 192.0.2.1 6443
 expect "without it: UDP answers over IPv6" 0 probe outside udp 2001:db8:1::1 6443
 expect "without it: the pod is reached over IPv4" 0 probe outside tcp 10.42.0.2 80
