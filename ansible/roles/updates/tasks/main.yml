@@ -1,5 +1,7 @@
 ---
-# site.yml checks updates_reboot_time before its first change.
+# site.yml checks updates_reboot_time before its first change. It also gives
+# updates_enabled: while it is false, all is installed, but nothing runs. hold.yml
+# stops the timers.
 
 # The reboot is scheduled by `shutdown`, which takes the local time.
 - name: Set the clock to UTC
@@ -28,3 +30,4 @@
   loop:
     - apt-daily.timer
     - apt-daily-upgrade.timer
+  when: updates_enabled

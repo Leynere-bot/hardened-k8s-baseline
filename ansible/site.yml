@@ -5,6 +5,11 @@
   # When a task fails, the services still restart with the files that changed: the
   # next run finds these files in place, and would not restart anything.
   force_handlers: true
+  vars:
+    # `task rebuild` (#53) writes this key last, after the new token of the tunnel:
+    # once it is there, the rebuild is finished (ADR 0001, steps 9 and 10). #50
+    # reads the same variable.
+    age_key_file: /etc/age/cluster.key
   tasks:
     - name: Check that the server runs Debian 13
       ansible.builtin.assert:
@@ -28,6 +33,21 @@
         - ansible.posix
         - community.general
         - community.crypto
+
+    # Without a hash: nothing of the key is computed or shown.
+    - name: Look for the age key
+      ansible.builtin.stat:
+        path: "{{ age_key_file }}"
+        get_checksum: false
+        get_mime: false
+      register: age_key
+
+    # Before the first install of a package: Debian enables its timers by itself.
+    - name: Hold the daily updates until the rebuild is finished
+      ansible.builtin.import_role:
+        name: updates
+        tasks_from: hold
+      when: not age_key.stat.exists
 
     - name: Close every port
       ansible.builtin.import_role:
@@ -64,6 +84,8 @@
         # key, and requires the same one from there on.
         ssh_host_key_files: [/etc/ssh/ssh_host_ed25519_key]
 
-    - name: Install the updates of Debian every day
+    - name: Install the updates of Debian every day, once the rebuild is finished
       ansible.builtin.import_role:
         name: updates
+      vars:
+        updates_enabled: "{{ age_key.stat.exists }}"

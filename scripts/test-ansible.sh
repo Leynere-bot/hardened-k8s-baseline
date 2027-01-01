@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Sets up a Debian 13 container as the server: installs the collections, then
 # runs the playbook with the ansible-core of Debian: once where it fails near its
-# end, then twice. The last run has to change nothing. Then restarts it and tests
-# it. Needs Docker and the network.
+# end, then twice without the age key, and twice with it. Each second run has to
+# change nothing. Restarts the container after each pair, and tests it. Needs
+# Docker and the network.
 set -euo pipefail
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -72,6 +73,20 @@ play='ansible-playbook -i ansible/inventory/example.yml ansible/site.yml \
 role='ansible node -i ansible/inventory/example.yml --playbook-dir ansible --become \
   --module-name include_role --args'
 
+# unchanged <name of the run>: runs the playbook, which has to change nothing.
+unchanged() {
+  local output recap
+  output="$(inside "$play" 2>&1)" || { echo "$output"; return 1; }
+  recap="$(sed -n '/^PLAY RECAP/,$p' <<<"$output")"
+  echo "$recap"
+  if ! grep -qw "changed=0" <<<"$recap" || ! grep -qw "failed=0" <<<"$recap"; then
+    awk '/^TASK/ { task = $0 } /^changed:/ && task { print task; task = "" }' <<<"$output"
+    echo "FAIL $1 of the playbook is not without a change" >&2
+    return 1
+  fi
+  echo "ok   $1 of the playbook changes nothing"
+}
+
 docker run --rm "$image" tar -c -C / --exclude=./.dockerenv --exclude='./dev/*' \
   --exclude='./proc/*' --exclude='./sys/*' . | prepare 'tar -x; mkdir work'
 tar -c -C "$repo" --exclude=ansible/collections ansible.cfg ansible scripts |
@@ -122,21 +137,33 @@ inside '
 '
 inside 'bash ansible/test/access.sh failed'
 
+# The rebuild is not finished: the age key is not there.
 inside "$play"
-second="$(inside "$play" 2>&1)" || { echo "$second"; exit 1; }
-recap="$(sed -n '/^PLAY RECAP/,$p' <<<"$second")"
-echo "$recap"
-if ! grep -qw "changed=0" <<<"$recap" || ! grep -qw "failed=0" <<<"$recap"; then
-  awk '/^TASK/ { task = $0 } /^changed:/ && task { print task; task = "" }' <<<"$second"
-  echo "FAIL the second run of the playbook is not without a change" >&2
-  exit 1
-fi
-echo "ok   the second run of the playbook changes nothing"
+unchanged 'without the age key, the second run'
+docker restart "$server" >/dev/null
+booted
+inside 'bash ansible/test/updates.sh held'
+
+# An invented one: only its presence counts.
+age_key="$(sed -n 's/^ *age_key_file: //p' "$repo/ansible/site.yml")"
+inside "install -D -m 0600 /dev/null '$age_key'; echo invented >'$age_key'"
+inside "$play"
+# shellcheck disable=SC2016
+inside '
+  for timer in apt-daily.timer apt-daily-upgrade.timer; do
+    if ! systemctl is-enabled "$timer" || ! systemctl is-active "$timer"; then
+      echo "FAIL the first run with the age key does not turn on $timer" >&2
+      exit 1
+    fi
+  done
+  echo "ok   the first run with the age key turns on the daily updates"
+'
+unchanged 'with the age key, the second run'
 
 docker restart "$server" >/dev/null
 booted
 inside 'bash ansible/test/access.sh after'
-inside 'bash ansible/test/updates.sh'
+inside 'bash ansible/test/updates.sh on'
 inside 'bash ansible/test/network.sh'
 
 inside '

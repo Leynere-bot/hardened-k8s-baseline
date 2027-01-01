@@ -1,0 +1,11 @@
+---
+# Until the rebuild is finished, a restart could shut the server out: no update
+# runs by itself, and none asks for one.
+- name: Stop the daily timers of Debian
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    enabled: false
+    state: stopped
+  loop:
+    - apt-daily.timer
+    - apt-daily-upgrade.timer

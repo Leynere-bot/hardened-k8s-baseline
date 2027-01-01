@@ -2,8 +2,16 @@
 # Tests the daily updates in the container of `task test-ansible`, and the hour
 # of the reboot. It starts in the time zone of Paris: access.sh sets it. A reboot
 # is only scheduled here, then cancelled.
+#
+#   updates.sh held   without the age key: nothing runs, and no reboot is scheduled
+#   updates.sh on     once the playbook ran with the age key
 set -euo pipefail
 
+mode="${1:-}"
+if [[ "$mode" != held && "$mode" != on ]]; then
+  echo "usage: updates.sh held|on" >&2
+  exit 2
+fi
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 required=/run/reboot-required
 scheduled=/run/systemd/shutdown/scheduled
@@ -16,6 +24,12 @@ trap 'shutdown -c; rm -rf "$required" "$source_list" "$source_allowed" "$tmp"' E
 
 # runs <timer>: now, and after a restart.
 runs() { systemctl is-enabled "$1" && systemctl is-active "$1"; }
+
+# held <timer>: neither now, nor after a restart.
+held() {
+  diff <(echo disabled) <(systemctl is-enabled "$1") &&
+    diff <(echo inactive) <(systemctl is-active "$1")
+}
 
 # set_to <line>: one of the settings that apt reads, all files together.
 set_to() {
@@ -66,6 +80,19 @@ updated_to() {
     diff <(echo "the server's") "$conffile" &&
     diff <(echo "Debian's, version $1") "$conffile.dpkg-dist"
 }
+
+if [[ "$mode" == held ]]; then
+  for timer in apt-daily.timer apt-daily-upgrade.timer; do
+    expect "without the age key: $timer does not run" 0 held "$timer"
+  done
+  touch "$required"
+  expect "without the age key: the updates run by hand" 0 unattended-upgrade
+  # An update can delete that file, and there would be nothing to ask for.
+  expect "without the age key: a restart is asked for" 0 test -e "$required"
+  expect "without the age key: none is scheduled" 1 test -e "$scheduled"
+  finish 'held update'
+  exit
+fi
 
 for timer in apt-daily.timer apt-daily-upgrade.timer; do
   expect "$timer runs" 0 runs "$timer"
