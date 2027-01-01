@@ -19,3 +19,7 @@
         - ansible.posix
         - community.general
         - community.crypto
+
+    - name: Close every port
+      ansible.builtin.import_role:
+        name: firewall

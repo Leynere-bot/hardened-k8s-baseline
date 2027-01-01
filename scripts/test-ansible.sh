@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Sets up a Debian 13 container as the server: installs the collections, then
 # runs the playbook twice, with the ansible-core of Debian. The second run has to
-# change nothing. Needs Docker and the network.
+# change nothing. Then restarts it and tests it. Needs Docker and the network.
 set -euo pipefail
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -54,6 +54,22 @@ if ! grep -qw "changed=0" <<<"$recap" || ! grep -qw "failed=0" <<<"$recap"; then
   exit 1
 fi
 echo "ok   the second run of the playbook changes nothing"
+
+docker restart "$server" >/dev/null
+booted
+inside 'bash ansible/test/network.sh'
+
+inside '
+  nft delete table inet firewall
+  ansible node -i ansible/inventory/example.yml --playbook-dir ansible --become \
+    --module-name include_role --args name=firewall >/tmp/out 2>&1 || { cat /tmp/out; exit 1; }
+  if ! grep -c "| CHANGED" /tmp/out | grep -qx 1 || ! nft list table inet firewall >/dev/null; then
+    cat /tmp/out
+    echo "FAIL Ansible does not put back a table deleted by hand, or does not report it" >&2
+    exit 1
+  fi
+  echo "ok   Ansible puts back a table deleted by hand, and reports it"
+'
 
 # The same playbook has to fail when a collection needs a newer Ansible.
 inside '

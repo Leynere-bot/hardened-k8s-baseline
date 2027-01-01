@@ -1,0 +1,16 @@
+[Unit]
+Description=Load the firewall before the network starts
+DefaultDependencies=no
+Wants=network-pre.target
+After=systemd-modules-load.service local-fs.target
+Before=network-pre.target sysinit.target shutdown.target
+Conflicts=shutdown.target
+
+# No ExecStop: stopping the service opens nothing.
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/firewall.nft
+
+[Install]
+WantedBy=sysinit.target
