@@ -106,15 +106,15 @@ inside '
 # The last role cannot install its package. What the roles before it changed has
 # to be in use all the same: the next run does not see that a restart is missing.
 inside '
-  pin=/etc/apt/preferences.d/test
-  printf "Package: unattended-upgrades\nPin: version *\nPin-Priority: -1\n" >"$pin"
+  printf "Package: unattended-upgrades\nPin: version *\nPin-Priority: -1\n" \
+    >/etc/apt/preferences.d/test
   if '"$play"' >/tmp/out 2>&1 || ! grep -A 1 "^TASK" /tmp/out | tail -n 2 |
     grep -q "updates : Install unattended-upgrades"; then
     cat /tmp/out
     echo "FAIL the playbook does not fail at the install of unattended-upgrades" >&2
     exit 1
   fi
-  rm "$pin"
+  rm /etc/apt/preferences.d/test
 '
 inside 'bash ansible/test/access.sh failed'
 
