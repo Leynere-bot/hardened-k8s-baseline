@@ -111,8 +111,9 @@ The server runs Debian 13, with Debian's own `ansible-core`. [ADR 0003](docs/adr
 |---|---|
 | `task collections` | Downloads the collections of `ansible/requirements.yml`, checks their SHA-256, then installs them in `ansible/collections/` |
 | `task update-collections` | Writes the SHA-256 of each archive in `ansible/requirements.sha256`, after a change of the versions |
+| `task update-cloudflared` | Writes the SHA-256 of `cloudflared` in [`version.env`](ansible/roles/cloudflared/files/version.env), after a change of its version |
 | `task test-collections` | Tests that install on invented collections, without the network |
-| `task test-ansible` | Sets up a Debian 13 container with `ansible/site.yml`, after a run that fails on purpose, restarts it, then tests it. Needs Docker and the network |
+| `task test-ansible` | Sets up a Debian 13 container with `ansible/site.yml`: a run that fails on purpose, then without the `age` key, then with it, first without a token for the tunnel. Restarts it once without the key and once with it, and tests it. Needs Docker and the network |
 
 `task collections` installs nothing when a hash is wrong, missing or left over, and what was installed before stays.
 
@@ -123,36 +124,63 @@ The server runs Debian 13, with Debian's own `ansible-core`. [ADR 0003](docs/adr
 | `firewall` | Drops every new connection from outside, to the server and to the pods, over IPv4 and IPv6. The server's own connections and those of the pods work. It does not answer to ping | |
 | `os_hardening` of `devsec.hardening` | The settings of the kernel, of the accounts and of the audit logs | IP forwarding stays on: the pods need it. No password expires: the role's 60 days could shut the maintainer out. The role leaves ufw alone: the firewall is nftables |
 | `ssh_hardening` of `devsec.hardening` | SSH takes a key only, and refuses root | SSH offers its ed25519 host key only, and keeps the one it has: `task rebuild` (#4) records it, and requires it afterwards |
-| `updates` | The clock in UTC, and [the daily updates](#updates) | |
+| `updates` | The clock in UTC, and [the daily updates](#updates), which wait for the `age` key and the token of the tunnel | |
+| `cloudflared` | The pinned version of `cloudflared`, as a service that starts with the server. It is the last one, since its restart can cut the session of Ansible | |
 
 The default account keeps its `sudo` without a password ([ADR 0001](docs/adr/0001-bootstrap.md)).
 
 **The firewall's rules are in one file**, [`ansible/roles/firewall/files/firewall.nft`](ansible/roles/firewall/files/firewall.nft). The first-boot script (#52) loads the same one, before Ansible runs. It replaces its own table only, `inet firewall`, since k3s keeps its rules in others. So never run `nft flush ruleset`, and never start Debian's `nftables.service`, which does the same: the playbook masks it, and its own `firewall.service` loads the rules at boot.
+
+**Until the `age` key is on the server, the rebuild is not finished.** `task rebuild` (#53) writes that key last, after the new token of the tunnel ([ADR 0001](docs/adr/0001-bootstrap.md#what-task-rebuild-does)). Before that, a restart could shut the server out, so the playbook never starts or restarts `cloudflared`, stops Debian's daily updates, and schedules no reboot. The first run that finds the key and the token turns the updates and the reboot on, and restarts `cloudflared` if its files changed in the meantime.
+
+**With the key but no token**, when `/etc/cloudflared/token` is missing or blank, a restart would shut the server out too. The playbook applies the hardening, holds the updates and the reboot, even if an earlier run turned them on, then fails without a restart of `cloudflared`. It does not stop an update that already runs, nor cancel a reboot that is already scheduled: `sudo shutdown -c` cancels it.
+
+**`cloudflared` is the only way in to the server.** It never updates itself: only a signed commit changes its version. It runs as a user that exists only while the service does, with no capability, and gets a copy of the token from systemd. Once the `age` key is there, the playbook restarts it only when it is stopped, or runs with another binary or service file than the ones in place. **That cuts every connection that it carries, SSH included.** systemd does the restart, so it ends even when the session that asked for it is cut.
+
+Other parts of the repository use the same files:
+
+| File | What it is | Shared with |
+|---|---|---|
+| [`version.env`](ansible/roles/cloudflared/files/version.env) | The version of `cloudflared` and the SHA-256 of its Linux amd64 binary, in lines that a shell script can source | The first-boot script (#52) |
+| [`cloudflared.service`](ansible/roles/cloudflared/files/cloudflared.service) | The service, with no variable | The first-boot script (#52) |
+| `/etc/cloudflared/token`, on the server | The tunnel's token, which only root reads. Ansible never writes it | The first-boot script (#52) and `task rebuild` (#53) write it |
+| `age_key_file`, in [`ansible/site.yml`](ansible/site.yml) | The path of the `age` key on the server | `task rebuild` (#53) writes the key there, and #50 reads it |
 
 `task test-ansible` checks that:
 
 - root in the server cannot change the kernel of the machine that runs the test;
 - a wrong `updates_reboot_time` is refused before the first change;
 - when the playbook fails after the hardening of SSH, the SSH server that runs refuses root already;
-- once the playbook has succeeded, running it again changes nothing;
+- once the playbook has succeeded, running it again changes nothing, without the `age` key and with it;
+- without the `age` key, after a restart too, no daily update runs, no reboot is scheduled, and a new version of `cloudflared` is installed without a restart. The first run with the key and the token turns the updates on, and does that restart once;
+- with the key, a new version or another service file gives one restart of `cloudflared`, and no change gives none. That restart ends even when the SSH session that asked for it is killed;
+- with the key but a token that is missing or blank, the playbook fails, and the same `cloudflared` still runs. The firewall and the settings of SSH are put back, and the updates and the reboot, which were on, are held;
+- a wrong hash of `cloudflared` makes the run fail, and the same process still runs;
+- `cloudflared` runs without root or any capability, and its user cannot read the token on the disk. The token is in no log, no output of Ansible, and no command line or environment of a process;
+- the pinned hash is the one of the real release, and that binary starts with the rights of the service, with an invented token and no network. The tests of the restarts use a stand-in;
+- `task update-cloudflared` writes that hash, and changes nothing when the download fails;
 - after a restart, no TCP port answers from another network namespace, nor does the UDP port of the test, while a stand-in for a pod gets out. Without the firewall, the same ports answer;
 - the default account logs in with its key and uses `sudo`, even with an expired password, and root and passwords are refused;
 - an update that also changes a file of the server is installed, and the server's file is kept;
 - a reboot that an update asks for is scheduled for 04:00 UTC;
 - a collection that needs a newer Ansible than Debian's is refused.
 
-The server of the test runs in a user namespace, as with a rootless Docker: root there, and so a package or a collection, has no right on the machine that runs the test. It writes the settings of the kernel on a copy, but for those of the network, which are its own. Three things are only seen on the server: auditd, which cannot start in a container, a real reboot, and SSH through Access.
+The server of the test runs in a user namespace, as with a rootless Docker: root there, and so a package or a collection, has no right on the machine that runs the test. It writes the settings of the kernel on a copy, but for those of the network, which are its own. Four things are only seen on the server: auditd, which cannot start in a container, a real reboot, a connection of `cloudflared` to Cloudflare, and SSH through Access.
 
 ## Updates
 
-**On the server**, Debian's updates are installed every day: its security archive, and the point releases of Debian 13. When one asks for a restart, the server restarts at the next 04:00 UTC and **is down for a moment**, with everything that it serves. The hour is `updates_reboot_time`, in `ansible/inventory/`, in UTC and in quotes.
+**On the server**, nothing is updated by itself without [the `age` key and the token of the tunnel](#ansible). With both, Debian's updates are installed every day: its security archive, and the point releases of Debian 13. When one asks for a restart, the server restarts at the next 04:00 UTC and **is down for a moment**, with everything that it serves. The hour is `updates_reboot_time`, in `ansible/inventory/`, in UTC and in quotes.
 
 When an update also changes a file in `/etc` that was changed on the server, such as one that the hardening wrote, the update is installed and **the server's file is kept**. Debian's new version of the file is next to it, in `<file>.dpkg-dist`, or in `sshd_config.ucf-dist` for the one of the SSH server.
 
 Not every update asks for a restart. After an update of a library or of systemd, a service that already runs can keep the old code until the next restart of the server. This is accepted: no package, such as `needrestart`, is added to look for these services.
 
-**In this repository**, Renovate opens grouped pull requests once a week (GitHub Actions, container images, Terraform providers, Ansible collections, tools), only for releases at least 7 days old, and never automerges them. Security fixes are the exception: when GitHub vulnerability alerts report an advisory for a pinned dependency, Renovate's `vulnerabilityAlerts` defaults open its pull request at once, on its own, whatever the release's age, so the 7-day delay does not guard it: check that release by hand before merging. The k3s version gets its own pull request, since a bump is a cluster upgrade. The configuration is in [`renovate.json5`](renovate.json5).
+`cloudflared` is not in these updates: it changes only with a signed commit.
+
+**In this repository**, Renovate opens grouped pull requests once a week (GitHub Actions, container images, Terraform providers, Ansible collections, tools), only for releases at least 7 days old, and never automerges them. Security fixes are the exception: when GitHub vulnerability alerts report an advisory for a pinned dependency, Renovate's `vulnerabilityAlerts` defaults open its pull request at once, on its own, whatever the release's age, so the 7-day delay does not guard it: check that release by hand before merging. The k3s version gets its own pull request, since a bump is a cluster upgrade, and so does the version of `cloudflared`, since it also needs a new hash. The configuration is in [`renovate.json5`](renovate.json5).
 
 On a pull request of Ansible collections, run `task update-collections` on its branch and commit `ansible/requirements.sha256`: Renovate changes the versions, not the hashes. Until then, `task test-ansible` fails.
+
+On the pull request of `cloudflared`, do the same with `task update-cloudflared` and `ansible/roles/cloudflared/files/version.env`. `task test-ansible` fails until then too.
 
 After merging a tools pull request, run `task setup` again. When the ansible-core pin in `.mise.toml` changed, it also reinstalls ansible-lint, because mise does not reinstall a tool when only its options change.

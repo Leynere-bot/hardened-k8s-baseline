@@ -1,0 +1,11 @@
+---
+# The only check of the token: site.yml calls it before it turns the updates on, and
+# main.yml before a restart. Only the exit status of grep comes back, and nothing of
+# the token. Anything but 0 means no token: the file is missing, or has only spaces.
+- name: Look for the token
+  ansible.builtin.command:
+    argv: [grep, -qs, "[^[:space:]]", /etc/cloudflared/token]
+  register: cloudflared_token
+  changed_when: false
+  failed_when: false
+  check_mode: false

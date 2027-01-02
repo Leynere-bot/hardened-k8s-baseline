@@ -1,0 +1,69 @@
+---
+# site.yml gives cloudflared_restart: while it is false, all is installed, but
+# nothing is started or restarted. This role never writes the token.
+
+# With a wrong hash, the task fails before it replaces the binary.
+- name: Install the pinned version of cloudflared
+  ansible.builtin.get_url:
+    url: "{{ cloudflared_releases }}/{{ cloudflared_version }}/cloudflared-linux-amd64"
+    checksum: "sha256:{{ cloudflared_sha256 }}"
+    dest: /usr/local/bin/cloudflared
+    owner: root
+    group: root
+    mode: "0755"
+  vars:
+    cloudflared_version: "{{ lookup('ansible.builtin.ini', 'CLOUDFLARED_VERSION', type='properties', file='version.env') }}"
+    cloudflared_sha256: "{{ lookup('ansible.builtin.ini', 'CLOUDFLARED_SHA256', type='properties', file='version.env') }}"
+
+- name: Make the folder of the token
+  ansible.builtin.file:
+    path: /etc/cloudflared
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: Copy the service
+  ansible.builtin.copy:
+    src: cloudflared.service
+    dest: /etc/systemd/system/cloudflared.service
+    mode: "0644"
+
+- name: Enable the service, without starting it
+  ansible.builtin.systemd_service:
+    name: cloudflared.service
+    enabled: true
+    daemon_reload: true
+
+- name: Check the token
+  ansible.builtin.import_tasks: token.yml
+
+# Once the rebuild is finished, it stops here: a restart would shut the server out.
+- name: Say that the token is missing
+  ansible.builtin.debug:
+    msg: >-
+      /etc/cloudflared/token is missing or blank. cloudflared cannot start without
+      it. Ansible never writes it: `task rebuild` does.
+  when: cloudflared_token.rc != 0
+  failed_when: cloudflared_restart
+
+# No handler: one that is held back in a run would be forgotten in the next,
+# which finds its files in place. The service writes this list when it starts.
+- name: Compare the files in place with the ones that cloudflared started with
+  ansible.builtin.shell: |
+    if systemctl is-active --quiet cloudflared.service &&
+      sha256sum --check --status /run/cloudflared.started; then
+      echo current
+    fi
+  register: cloudflared_started
+  changed_when: false
+
+# The last task of the playbook: cloudflared can carry the session of Ansible.
+# systemd does the restart, so it ends even when that session is cut.
+- name: Restart cloudflared
+  ansible.builtin.systemd_service:
+    name: cloudflared.service
+    state: restarted
+  when:
+    - cloudflared_restart
+    - cloudflared_started.stdout != "current"

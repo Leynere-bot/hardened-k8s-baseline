@@ -5,6 +5,14 @@
   # When a task fails, the services still restart with the files that changed: the
   # next run finds these files in place, and would not restart anything.
   force_handlers: true
+  vars:
+    # `task rebuild` (#53) writes this key last, after the new token of the tunnel:
+    # once it is there, the rebuild is finished (ADR 0001, steps 9 and 10). #50
+    # reads the same variable.
+    age_key_file: /etc/age/cluster.key
+    # A restart of the server needs the token of the tunnel too: without it, the
+    # updates stay held, and the role `cloudflared` fails at the end.
+    updates_allowed: "{{ age_key.stat.exists and cloudflared_token.rc == 0 }}"
   tasks:
     - name: Check that the server runs Debian 13
       ansible.builtin.assert:
@@ -12,7 +20,7 @@
           - ansible_facts.distribution == "Debian"
           - ansible_facts.distribution_major_version == "13"
 
-    # For the role `updates`, the last one: a wrong value stops here, before any change.
+    # For the role `updates`, near the end: a wrong value stops here, before any change.
     - name: Check the hour of the reboot
       ansible.builtin.assert:
         that: updates_reboot_time is match("^([01][0-9]|2[0-3]):[0-5][0-9]$")
@@ -28,6 +36,26 @@
         - ansible.posix
         - community.general
         - community.crypto
+
+    # Without a hash: nothing of the key is computed or shown.
+    - name: Look for the age key
+      ansible.builtin.stat:
+        path: "{{ age_key_file }}"
+        get_checksum: false
+        get_mime: false
+      register: age_key
+
+    - name: Look for the token of the tunnel
+      ansible.builtin.import_role:
+        name: cloudflared
+        tasks_from: token
+
+    # Before the first install of a package: Debian enables its timers by itself.
+    - name: Hold the daily updates until the rebuild is finished
+      ansible.builtin.import_role:
+        name: updates
+        tasks_from: hold
+      when: not updates_allowed
 
     - name: Close every port
       ansible.builtin.import_role:
@@ -64,6 +92,21 @@
         # key, and requires the same one from there on.
         ssh_host_key_files: [/etc/ssh/ssh_host_ed25519_key]
 
-    - name: Install the updates of Debian every day
+    - name: Install the updates of Debian every day, once the rebuild is finished
       ansible.builtin.import_role:
         name: updates
+      vars:
+        updates_enabled: "{{ updates_allowed }}"
+
+    # Before cloudflared, whose restart can cut the session of Ansible: the restart
+    # of sshd would be lost with it.
+    - name: Restart what the hardening of SSH changed
+      ansible.builtin.meta: flush_handlers
+
+    # The last role, for the same reason. Before the rebuild is finished, a restart
+    # would shut the server out.
+    - name: Install cloudflared, and restart it only once the rebuild is finished
+      ansible.builtin.import_role:
+        name: cloudflared
+      vars:
+        cloudflared_restart: "{{ age_key.stat.exists }}"

@@ -80,5 +80,13 @@
       depNameTemplate: "ansible-core",
       datasourceTemplate: "pypi",
     },
+    {
+      customType: "regex",
+      description: "The version of cloudflared. No group: its pull request also needs the new hash, from `task update-cloudflared`.",
+      managerFilePatterns: ["/^ansible/roles/cloudflared/files/version\\.env$/"],
+      matchStrings: [
+        "#\\s*renovate:\\s*datasource=(?<datasource>[a-z-]+)\\s+depName=(?<depName>\\S+)\\s*\\nCLOUDFLARED_VERSION=(?<currentValue>\\S+)",
+      ],
+    },
   ],
 }

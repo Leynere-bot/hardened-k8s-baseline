@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Sets up a Debian 13 container as the server: installs the collections, then
 # runs the playbook with the ansible-core of Debian: once where it fails near its
-# end, then twice. The last run has to change nothing. Then restarts it and tests
-# it. Needs Docker and the network.
+# end, then twice without the age key, then with it: twice without a token, where
+# it fails too, and twice with one. The second run of a pair that works has to
+# change nothing, and the container restarts after it. Needs Docker and the
+# network.
 set -euo pipefail
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -66,11 +68,27 @@ booted() {
 
 # molecule_yml is the switch of os_hardening that leaves auditd alone: it cannot
 # start in a container.
-play='ansible-playbook -i ansible/inventory/example.yml ansible/site.yml \
-  --extra-vars "{\"molecule_yml\": {\"driver\": {\"name\": \"docker\"}}}"'
+# ansible.log keeps what Ansible prints: cloudflared.sh looks for the token in it.
+play='ANSIBLE_LOG_PATH=/root/ansible.log ansible-playbook -i ansible/inventory/example.yml ansible/site.yml \
+  --extra-vars "{\"molecule_yml\": {\"driver\": {\"name\": \"docker\"}}, \
+    \"cloudflared_releases\": \"file:///srv/cloudflared\"}"'
 # One role alone: its name follows.
 role='ansible node -i ansible/inventory/example.yml --playbook-dir ansible --become \
   --module-name include_role --args'
+
+# unchanged <name of the run>: runs the playbook, which has to change nothing.
+unchanged() {
+  local output recap
+  output="$(inside "$play" 2>&1)" || { echo "$output"; return 1; }
+  recap="$(sed -n '/^PLAY RECAP/,$p' <<<"$output")"
+  echo "$recap"
+  if ! grep -qw "changed=0" <<<"$recap" || ! grep -qw "failed=0" <<<"$recap"; then
+    awk '/^TASK/ { task = $0 } /^changed:/ && task { print task; task = "" }' <<<"$output"
+    echo "FAIL $1 of the playbook is not without a change" >&2
+    return 1
+  fi
+  echo "ok   $1 of the playbook changes nothing"
+}
 
 docker run --rm "$image" tar -c -C / --exclude=./.dockerenv --exclude='./dev/*' \
   --exclude='./proc/*' --exclude='./sys/*' . | prepare 'tar -x; mkdir work'
@@ -95,6 +113,7 @@ inside '
 inside 'ansible --version | head -n 1; bash scripts/collections.sh install'
 
 inside 'bash ansible/test/access.sh before'
+inside 'bash ansible/test/cloudflared.sh before'
 
 inside '
   if '"$play"' --extra-vars updates_reboot_time=25:00 >/tmp/out 2>&1 ||
@@ -107,8 +126,8 @@ inside '
   echo "ok   a wrong hour for the reboot is refused, before the first change"
 '
 
-# The last role cannot install its package. What the roles before it changed has
-# to be in use all the same: the next run does not see that a restart is missing.
+# The role `updates` cannot install its package. What the roles before it changed
+# has to be in use all the same: the next run does not see that a restart is missing.
 inside '
   printf "Package: unattended-upgrades\nPin: version *\nPin-Priority: -1\n" \
     >/etc/apt/preferences.d/test
@@ -122,21 +141,42 @@ inside '
 '
 inside 'bash ansible/test/access.sh failed'
 
+# The rebuild is not finished: the age key is not there.
 inside "$play"
-second="$(inside "$play" 2>&1)" || { echo "$second"; exit 1; }
-recap="$(sed -n '/^PLAY RECAP/,$p' <<<"$second")"
-echo "$recap"
-if ! grep -qw "changed=0" <<<"$recap" || ! grep -qw "failed=0" <<<"$recap"; then
-  awk '/^TASK/ { task = $0 } /^changed:/ && task { print task; task = "" }' <<<"$second"
-  echo "FAIL the second run of the playbook is not without a change" >&2
-  exit 1
-fi
-echo "ok   the second run of the playbook changes nothing"
+unchanged 'without the age key, the second run'
+inside 'bash ansible/test/cloudflared.sh held'
+docker restart "$server" >/dev/null
+booted
+inside 'bash ansible/test/updates.sh held'
+inside 'bash ansible/test/cloudflared.sh restarted'
+
+# An invented one: only its presence counts.
+age_key="$(sed -n 's/^ *age_key_file: //p' "$repo/ansible/site.yml")"
+inside "install -D -m 0600 /dev/null '$age_key'; echo invented >'$age_key'"
+# The tunnel has no token: the playbook fails, and the updates are held.
+for case in missing blank; do
+  inside "play() { $play; }; export -f play; bash ansible/test/cloudflared.sh $case"
+  inside 'bash ansible/test/updates.sh held'
+done
+inside "$play"
+# shellcheck disable=SC2016
+inside '
+  for timer in apt-daily.timer apt-daily-upgrade.timer; do
+    if ! systemctl is-enabled "$timer" || ! systemctl is-active "$timer"; then
+      echo "FAIL the first run with the age key and a token does not turn on $timer" >&2
+      exit 1
+    fi
+  done
+  echo "ok   the first run with the age key and a token turns on the daily updates"
+'
+unchanged 'with the age key, the second run'
+inside 'bash ansible/test/cloudflared.sh on'
 
 docker restart "$server" >/dev/null
 booted
 inside 'bash ansible/test/access.sh after'
-inside 'bash ansible/test/updates.sh'
+inside 'bash ansible/test/updates.sh on'
+inside 'bash ansible/test/cloudflared.sh after'
 inside 'bash ansible/test/network.sh'
 
 inside '

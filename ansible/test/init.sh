@@ -28,4 +28,6 @@ done
 
 # As switch_root does: Docker's seccomp profile refuses pivot_root.
 mount --move . /
+# As on a real server: systemd gives a service its credentials through a mount.
+mount --make-rshared /
 exec chroot . /sbin/init
