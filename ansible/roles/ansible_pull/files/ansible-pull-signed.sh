@@ -5,10 +5,12 @@
 #
 # It fetches main once, and keeps the full hash of that commit: what is checked is
 # what runs, whatever is pushed in the meantime. The commit is refused unless the
-# maintainer's key signed it and it descends from the last one applied.
+# maintainer's key signed it and it descends from the last one applied, and from the
+# last one started: a run that fails can have changed the server already.
 #
 # What the server trusts is in /etc/ansible-pull, and the last commit applied in
-# /var/lib/ansible-pull/commit. The first-boot script (#52) writes them.
+# /var/lib/ansible-pull/commit. The first-boot script (#52) writes them. The last
+# commit started is next to it, in `started`: this script alone writes it.
 #
 # After a success, it calls the address in /etc/ansible-pull/heartbeat-url, when
 # there is one: a dead man's switch, which warns when the calls stop.
@@ -34,6 +36,16 @@ refuse() {
   exit 1
 }
 
+# record <file>: keeps $commit there. On the disk before it takes the place of the
+# old one: a power cut leaves one of the two, never an empty file that refuses every
+# later run. Then the folder, so that the new one is there before what follows.
+record() {
+  echo "$commit" >"$state/$1.new"
+  sync "$state/$1.new"
+  mv "$state/$1.new" "$state/$1"
+  sync "$state"
+}
+
 # The whole fingerprint: a short key ID can be forged.
 fingerprint="$(cat "$trusted/signing-key.fingerprint")" ||
   refuse "the fingerprint of the signing key is missing"
@@ -42,6 +54,10 @@ fingerprint="$(cat "$trusted/signing-key.fingerprint")" ||
 [[ -s "$trusted/signing-key.asc" ]] || refuse "the signing key is missing"
 applied="$(cat "$state/commit")" || refuse "the last commit applied is missing"
 [[ "$applied" =~ ^[0-9a-f]{40}$ ]] || refuse "the last commit applied is not a full hash"
+# Not there before the first run.
+started="$applied"
+if [[ -e "$state/started" ]]; then started="$(cat "$state/started")"; fi
+[[ "$started" =~ ^[0-9a-f]{40}$ ]] || refuse "the last commit started is not a full hash"
 
 # What a run fetches goes with it, so a refused commit does not stay on the disk.
 # The name is always the same: the next run deletes what a power cut left there,
@@ -81,6 +97,9 @@ awk -v want="$fingerprint" '
 # The same commit passes: each run puts back what was changed by hand.
 git -C "$fetched" merge-base --is-ancestor "$applied" "$commit" ||
   refuse "$commit does not descend from $applied, the last commit applied"
+git -C "$fetched" merge-base --is-ancestor "$started" "$commit" ||
+  refuse "$commit does not descend from $started, the last commit started"
+record started
 
 # Nothing of the commit was used before this line.
 checkout="$run/checkout"
@@ -112,11 +131,7 @@ cd "$state"
 ansible-pull --url "$fetched" --checkout "$commit" --directory "$checkout" \
   --inventory "$inventory" --limit server ansible/site.yml
 
-# On the disk before it takes the place of the old one: a power cut leaves one of
-# the two, never an empty file that refuses every later run.
-echo "$commit" >"$state/commit.new"
-sync "$state/commit.new"
-mv "$state/commit.new" "$state/commit"
+record commit
 echo "applied: $commit"
 
 # The address is a secret: whoever has it can hide that the runs stopped. curl

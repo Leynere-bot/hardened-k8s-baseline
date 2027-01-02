@@ -149,9 +149,10 @@ Other parts of the repository use the same files:
 | `/etc/ansible-pull/signing-key.asc`, on the server | The maintainer's public key, as `gpg --armor --export` writes it | The first-boot script (#52) writes it |
 | `/etc/ansible-pull/signing-key.fingerprint`, on the server | The full fingerprint of that primary key, alone in the file: 40 hex digits, in capitals and without spaces | The first-boot script (#52) writes it |
 | `/var/lib/ansible-pull/commit`, on the server | The last commit applied, alone in the file: its full hash, 40 hex digits in small letters | The first-boot script (#52) writes the starting point, then each run that succeeds replaces it |
+| `/var/lib/ansible-pull/started`, on the server | The last commit that passed the checks, in the same format, even when its run failed | Each run writes it, before it applies the commit. It is not there before the first run |
 | `/etc/ansible-pull/heartbeat-url`, on the server | The secret `https://` address of the dead man's switch, alone in the file | The maintainer or `task rebuild` (#53) writes it |
 
-The playbook makes `/etc/ansible-pull` and `/var/lib/ansible-pull`, which only root opens, but never writes these four files.
+The playbook makes `/etc/ansible-pull` and `/var/lib/ansible-pull`, which only root opens, but never writes these five files.
 
 `task test-ansible` checks that:
 
@@ -171,9 +172,9 @@ The playbook makes `/etc/ansible-pull` and `/var/lib/ansible-pull`, which only r
 - an update that also changes a file of the server is installed, and the server's file is kept;
 - a reboot that an update asks for is scheduled for 04:00 UTC;
 - a collection that needs a newer Ansible than Debian's is refused;
-- the hourly run applies nothing, and calls no dead man's switch, when the key, its fingerprint or the starting point is missing, when the fingerprint is a short key ID, or when the commit is unsigned, signed by another key, even one that is in the key file, signed by an expired or a revoked key, older than the last one applied, or from another history;
+- the hourly run applies nothing, and calls no dead man's switch, when the key, its fingerprint or the starting point is missing, when the fingerprint is a short key ID, or when the commit is unsigned, signed by another key, even one that is in the key file, signed by an expired or a revoked key, older than the last one applied or started, or from another history;
 - a push between the check and the run changes nothing: only the checked commit is applied and recorded;
-- a playbook that fails is not recorded and gives no call, and a signed fix is applied after it;
+- a playbook that fails is not recorded as applied and gives no call. After it, an older signed commit is refused, even the last one applied, and a signed fix is applied;
 - a success gives one call. Without the address, or when the call fails, the run still succeeds and says so, and the address is in no output, command line or environment of a process;
 - without the `age` key, after a restart too, the timer never starts. It starts when the key appears, without Ansible, and after a restart. Two runs are one hour apart;
 - this repository's own playbook, in a signed commit of a local repository, runs through the installed service and changes nothing.
@@ -186,9 +187,9 @@ Once the `age` key is there, the server applies the last commit of `main` by its
 
 1. It fetches `main` once. From there on it uses that exact commit only, whatever is pushed in the meantime. A download over 50 MB is refused.
 2. It refuses the commit unless the maintainer's key signed it, found by its full fingerprint. GitHub's own key is refused, so a merge made on GitHub's website is not applied until the tip of `main` is signed by the maintainer. A key that is expired, or revoked in the server's copy, is refused too.
-3. It refuses the commit unless it is the last one applied, or descends from it: nobody can bring an older signed commit back.
+3. It refuses the commit unless it descends from the last one applied, and from the last one started, or is the same: nobody can bring an older signed commit back, even while a newer one fails. To undo a commit that fails, sign a new one on top of it. Then it records the commit as started.
 4. It runs `ansible/site.yml` from that commit, even when nothing is new: this puts back what was changed by hand.
-5. After a success only, it records the commit, then calls the dead man's switch.
+5. After a success only, it records the commit as applied, then calls the dead man's switch.
 
 A refusal applies nothing, leaves nothing of the commit on the disk, and the next hour tries again. Only the last commit is checked: a signature on it also covers the commits below it. A run that is cut short, as by a power cut, does not stop the next one: each run starts from a new copy of the repository.
 

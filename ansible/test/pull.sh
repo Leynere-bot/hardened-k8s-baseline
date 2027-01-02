@@ -150,7 +150,7 @@ pull() {
 
 # What a refusal leaves as it was: no object of the commit stays on the disk.
 traces() {
-  cat "$ran" "$collections" "$state/commit" 2>&1 || true
+  cat "$ran" "$collections" "$state"/{commit,started} 2>&1 || true
   find "$state" | sort
 }
 
@@ -457,7 +457,11 @@ expect "a playbook that fails: the run fails" 2 pull
 expect "a playbook that fails: it ran" 0 diff <(echo broken) "$ran"
 expect "a playbook that fails: its commit is not recorded" 0 \
   diff <(echo "${hash[hashes]}") "$state/commit"
-expect "a playbook that fails: no heartbeat" 0 called 0
+push hashes
+expect "a playbook that fails, then the commit before it: refused" 0 refused 'does not descend from'
+push newer
+expect "a playbook that fails, then an older commit: refused" 0 refused 'does not descend from'
+expect "a playbook that fails, and these refusals: no heartbeat" 0 called 0
 : >"$ran"
 push fixed
 expect "a fix on top of it: the run works" 0 pull
@@ -469,8 +473,11 @@ expect "after a killed run: the next run works" 0 pull
 expect "after a killed run: the next run applies the commit" 0 applied fixed
 expect "after a killed run: one heartbeat" 0 called 1
 expect "after a killed run: the collections are not installed again" 0 installs 2
-expect "after a run: only the commit and the collections stay" 0 \
-  diff <(printf '%s\n' collections collections.sha256 commit) <(ls "$state")
+expect "after a run: only the two commits and the collections stay" 0 \
+  diff <(printf '%s\n' collections collections.sha256 commit started) <(ls "$state")
+: >"$state/started"
+expect "the last commit started is blank: refused" 0 refused 'started is not a full hash'
+echo "${hash[fixed]}" >"$state/started"
 
 echo 500 >"$tmp/answer"
 expect "the heartbeat gets an error: the run works, and says so" 0 \
@@ -521,7 +528,7 @@ expect "the real playbook, through the service: cloudflared is the same process"
 # Without them, a later run is refused. No run starts while they go.
 systemctl stop ansible-pull.path
 systemctl stop ansible-pull.{timer,service}
-rm "$trusted"/signing-key.{asc,fingerprint} "$state/commit"
+rm "$trusted"/signing-key.{asc,fingerprint} "$state"/{commit,started}
 rm -r "${state:?}"/{collections,collections.sha256} "$origin" "$drop_in"
 systemctl daemon-reload
 systemctl start ansible-pull.path
