@@ -171,7 +171,7 @@ The playbook makes `/etc/ansible-pull` and `/var/lib/ansible-pull`, which only r
 - an update that also changes a file of the server is installed, and the server's file is kept;
 - a reboot that an update asks for is scheduled for 04:00 UTC;
 - a collection that needs a newer Ansible than Debian's is refused;
-- the hourly run applies nothing, and calls no dead man's switch, when the key, its fingerprint or the starting point is missing, when the fingerprint is a short key ID, or when the commit is unsigned, signed by another key, even one that is in the key file, signed by an expired key, older than the last one applied, or from another history;
+- the hourly run applies nothing, and calls no dead man's switch, when the key, its fingerprint or the starting point is missing, when the fingerprint is a short key ID, or when the commit is unsigned, signed by another key, even one that is in the key file, signed by an expired or a revoked key, older than the last one applied, or from another history;
 - a push between the check and the run changes nothing: only the checked commit is applied and recorded;
 - a playbook that fails is not recorded and gives no call, and a signed fix is applied after it;
 - a success gives one call. Without the address, or when the call fails, the run still succeeds and says so, and the address is in no output, command line or environment of a process;

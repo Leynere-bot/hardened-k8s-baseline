@@ -226,12 +226,13 @@ END
   PATH="$tmp/bin:$PATH" pull && diff <(echo "${hash[$1]}") <(git -C "$origin" rev-parse main)
 }
 
-# The expired key signed while it was valid: only its date is wrong.
-expired_signature() {
-  GNUPGHOME="$keys" git -C "$source" verify-commit --raw "${hash[expired]}" >"$tmp/raw" 2>&1 || true
+# whole_signature <name of the key> <status>: it signed while it was valid, and only
+# this status of gpg is wrong.
+whole_signature() {
+  GNUPGHOME="$keys" git -C "$source" verify-commit --raw "${hash[$1]}" >"$tmp/raw" 2>&1 || true
   cat "$tmp/raw"
-  grep -q '^\[GNUPG:\] EXPKEYSIG ' "$tmp/raw" &&
-    grep -q "^\[GNUPG:\] VALIDSIG .* $(cat "$tmp/expired.fingerprint")$" "$tmp/raw"
+  grep -q "^\[GNUPG:\] $2 " "$tmp/raw" &&
+    grep -q "^\[GNUPG:\] VALIDSIG .* $(cat "$tmp/$1.fingerprint")$" "$tmp/raw"
 }
 
 mkdir -m 0700 "$keys"
@@ -244,9 +245,10 @@ apt-get install -y --no-install-recommends gpg-agent >"$tmp/out" 2>&1 || { cat "
   export GNUPGHOME="$keys"
   new_key maintainer
   new_key other
+  new_key revoked
   new_key expired --faked-system-time 20240101T000000
 ) >"$tmp/out" 2>&1 || { cat "$tmp/out"; exit 1; }
-for name in maintainer other expired; do
+for name in maintainer other revoked expired; do
   faked=
   if [[ "$name" == expired ]]; then faked='--faked-system-time 20240601T000000'; fi
   printf '#!/bin/sh\nexec gpg --homedir "%s" %s "$@"\n' "$keys" "$faked" >"$tmp/gpg-$name"
@@ -278,6 +280,7 @@ commit start maintainer none
 commit good maintainer start
 commit unsigned unsigned start
 commit other other start
+commit revoked revoked start
 commit expired expired start
 commit unrelated maintainer none
 commit newer maintainer good
@@ -296,6 +299,12 @@ cat >>"$source/ansible/inventory/example.yml" <<YAML
       ansible_pull_repository: $origin
 YAML
 commit_files real maintainer fixed
+
+# Revoked once it signed, with the certificate that gpg made with the key. A colon
+# in front of it keeps it from being used by mistake.
+sed 's/^:-/-/' "$keys/openpgp-revocs.d/$(cat "$tmp/revoked.fingerprint").rev" |
+  gpg --homedir "$keys" --batch --quiet --import
+gpg --homedir "$keys" --armor --export revoked@example.com >"$tmp/revoked.asc"
 apt-get purge -y gpg-agent >"$tmp/out" 2>&1 || { cat "$tmp/out"; exit 1; }
 
 # The dead man's switch, over HTTPS and over HTTP. It answers what $tmp/answer says.
@@ -372,8 +381,12 @@ cp "$tmp/both.asc" "$trusted/signing-key.asc"
 expect "a commit signed by another key of the key file: refused" 0 refused 'no valid signature'
 push expired
 trust expired
-expect "the commit of the expired key has its whole signature" 0 expired_signature
+expect "the commit of the expired key has its whole signature" 0 whole_signature expired EXPKEYSIG
 expect "a commit signed by an expired key: refused" 0 refused 'no valid signature'
+push revoked
+trust revoked
+expect "the commit of the revoked key has its whole signature" 0 whole_signature revoked REVKEYSIG
+expect "a commit signed by a revoked key: refused" 0 refused 'no valid signature'
 trust maintainer
 
 push good
