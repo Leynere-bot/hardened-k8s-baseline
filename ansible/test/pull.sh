@@ -2,13 +2,17 @@
 # Tests what applies the signed commits, in the container of `task test-ansible`,
 # on a local repository with a small playbook, and with a local server in place of
 # the dead man's switch. The keys are made here, and trusted by nothing else.
+# Then the real playbook runs from that repository, through the installed service.
 #
+#   pull.sh held    without the age key, once the container restarted
+#   pull.sh key     once the age key is there, before another run of the playbook
 #   pull.sh on      once the playbook ran with the age key and the token
+#   pull.sh after   then once the container restarted
 set -euo pipefail
 
 mode="${1:-}"
-if [[ "$mode" != on ]]; then
-  echo "usage: pull.sh on" >&2
+if [[ "$mode" != held && "$mode" != key && "$mode" != on && "$mode" != after ]]; then
+  echo "usage: pull.sh held|key|on|after" >&2
   exit 2
 fi
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -17,11 +21,70 @@ state=/var/lib/ansible-pull
 # shellcheck source=ansible/test/expect.sh
 source "$here/expect.sh"
 
+# show <property> <unit>
+show() { systemctl show --property "$1" --value "$2"; }
+
+# never_started <unit>: not since the server started.
+never_started() {
+  diff <(echo loaded) <(show LoadState "$1") && diff <(echo inactive) <(show ActiveState "$1") &&
+    diff <(echo 0) <(show InactiveExitTimestampMonotonic "$1")
+}
+
+# timer_runs: the path unit starts it, within 10 s.
+timer_runs() {
+  for _ in {1..100}; do
+    if systemctl is-active ansible-pull.timer; then return; fi
+    sleep 0.1
+  done
+  systemctl status ansible-pull.path ansible-pull.timer
+  return 1
+}
+
+# hourly: two runs in a row are one hour apart, for the timer that systemd loaded.
+hourly() {
+  local calendar times
+  calendar="$(show TimersCalendar ansible-pull.timer |
+    sed -n 's/^{ OnCalendar=\(.*\) ; next_elapse=.*/\1/p')"
+  TZ=UTC systemd-analyze calendar --iterations=2 "$calendar" | tee "$tmp/calendar"
+  sed -n 's/^ *\(Next elapse\|Iteration #2\): //p' "$tmp/calendar" |
+    date -u -f - +%s >"$tmp/times"
+  mapfile -t times <"$tmp/times"
+  diff <(echo 2) <(echo "${#times[@]}") && diff <(echo 3600) <(echo $((times[1] - times[0])))
+}
+
+case "$mode" in
+  held)
+    expect "without the age key: systemd waits for it" 0 systemctl is-active ansible-pull.path
+    for unit in ansible-pull.{timer,service}; do
+      expect "without the age key: $unit never started" 0 never_started "$unit"
+    done
+    ;;
+  key)
+    expect "the age key appears: the timer starts, without Ansible" 0 timer_runs
+    expect "the timer starts the service" 0 \
+      diff <(echo ansible-pull.service) <(show Unit ansible-pull.timer)
+    expect "the timer starts it every hour" 0 hourly
+    ;;
+  after)
+    expect "with the age key, after a restart of the server: the timer runs" 0 timer_runs
+    ;;
+esac
+if [[ "$mode" != on ]]; then
+  finish "ansible-pull $mode"
+  exit
+fi
+
+# From here on, only this test starts a run. The path unit first: it would start
+# the timer again.
+systemctl stop ansible-pull.path
+systemctl stop ansible-pull.{timer,service}
+
 # What the playbook of each commit writes: one line for a run of it.
 ran="$tmp/ran"
 # One line for each install of the collections.
 collections="$tmp/collections"
-origin="$tmp/origin.git"
+# The address that test-ansible.sh gives to the playbook, and so to the service.
+origin=/srv/ansible-pull.git
 source="$tmp/source"
 keys="$tmp/keys"
 # One line for each call of the dead man's switch.
@@ -46,13 +109,20 @@ new_key() {
 # a commit whose playbook writes its label, and keeps its hash in ${hash[<label>]}.
 declare -A hash
 commit() {
-  local label="$1" key="$2" parent="$3" hashes="${4:-first}" tree options=()
+  local label="$1" hashes="${4:-first}"
   {
     printf '%s\n' '- hosts: server' '  gather_facts: false' '  tasks:' "    - shell: echo $label >>$ran"
     # The playbook of this one runs, then fails.
     if [[ "$label" == broken ]]; then echo '    - fail:'; fi
   } >"$source/ansible/site.yml"
   echo "$hashes" >"$source/ansible/requirements.sha256"
+  commit_files "$1" "$2" "$3"
+}
+
+# commit_files <label> <key, or unsigned> <parent, or none>: the same, with the
+# files that $source has.
+commit_files() {
+  local label="$1" key="$2" parent="$3" tree options=()
   git -C "$source" add --all
   tree="$(git -C "$source" write-tree)"
   if [[ "$parent" != none ]]; then options+=(-p "${hash[$parent]}"); fi
@@ -115,6 +185,30 @@ applied_and_says() {
 address_hidden() {
   grep -q '^heartbeat: sent$' "$tmp/outputs" && grep -qx -- --config "$tmp/curl" || return 1
   ! grep -F "$secret" "$tmp/outputs" "$tmp/curl"
+}
+
+# service_runs: as the timer does. What it printed since this test began is in
+# $tmp/journal.
+service_runs() {
+  local got=0
+  systemctl start ansible-pull.service || got=$?
+  journalctl --sync
+  journalctl --unit ansible-pull.service --output cat \
+    --since "@$(($(date +%s) - SECONDS))" | tee "$tmp/journal"
+  return "$got"
+}
+
+# The recap of the real playbook.
+without_change() {
+  grep '^node .* ok=' "$tmp/journal" >"$tmp/recap" || return 1
+  cat "$tmp/recap"
+  ! grep -vE ' changed=0 .* failed=0 ' "$tmp/recap"
+}
+
+# The ones of the commit, in place of the stand-in of this test.
+real_collections() {
+  cmp "$here/../requirements.sha256" "$state/checkout/ansible/collections/.requirements.sha256" &&
+    test -d "$state/checkout/ansible/collections/ansible_collections/devsec/hardening"
 }
 
 installs() { diff <(echo "$1") <(wc -l <"$collections"); }
@@ -191,6 +285,17 @@ commit hashes maintainer newer second
 commit late unsigned hashes second
 commit broken maintainer hashes second
 commit fixed maintainer broken second
+
+# The real playbook, last. Its inventory has what test-ansible.sh gives by hand.
+rm -r "$source"/{ansible,scripts}
+tar -c -C "$here/../.." --exclude=ansible/collections ansible.cfg ansible scripts |
+  tar -x -C "$source"
+cat >>"$source/ansible/inventory/example.yml" <<YAML
+      molecule_yml: {driver: {name: docker}}
+      cloudflared_releases: file:///srv/cloudflared
+      ansible_pull_repository: $origin
+YAML
+commit_files real maintainer fixed
 apt-get purge -y gpg-agent >"$tmp/out" 2>&1 || { cat "$tmp/out"; exit 1; }
 
 # The dead man's switch, over HTTPS and over HTTP. It answers what $tmp/answer says.
@@ -334,8 +439,37 @@ expect "the heartbeat gets no answer: the run works, and says so" 0 \
   applied_and_says 'heartbeat: the call failed, curl exit 7'
 expect "the address is in no output, no command line and no environment" 0 address_hidden
 
-# Without them, a later run is refused.
-rm "$trusted"/signing-key.{asc,fingerprint} "$heartbeat" "$state/commit"
-rm -r "${state:?}"/{repo.git,checkout}
+# The service gets the proxy of this test, when there is one.
+drop_in=/run/systemd/system/ansible-pull.service.d
+mkdir -p "$drop_in"
+{
+  echo '[Service]'
+  for name in {http,https,no}_proxy {HTTP,HTTPS,NO}_PROXY SSL_CERT_FILE; do
+    # systemd reads %% as %.
+    if [[ -n "${!name:-}" ]]; then echo "Environment=\"$name=${!name//%/%%}\""; fi
+  done
+} >"$drop_in/test.conf"
+systemctl daemon-reload
+rm "$heartbeat"
+# As the playbook left it: a stopped one would be a change.
+systemctl start ansible-pull.path
+push real
+before="$(show InvocationID cloudflared.service)"
+expect "the real playbook, through the service: the run works" 0 service_runs
+expect "the real playbook, through the service: it changes nothing" 0 without_change
+expect "the real playbook, through the service: its commit is recorded" 0 \
+  diff <(echo "${hash[real]}") "$state/commit"
+expect "the real playbook, through the service: the pinned collections are installed" 0 \
+  real_collections
+expect "the real playbook, through the service: cloudflared is the same process" 0 \
+  diff <(echo "$before") <(show InvocationID cloudflared.service)
+
+# Without them, a later run is refused. No run starts while they go.
+systemctl stop ansible-pull.path
+systemctl stop ansible-pull.{timer,service}
+rm "$trusted"/signing-key.{asc,fingerprint} "$state/commit"
+rm -r "${state:?}"/{repo.git,checkout} "$origin" "$drop_in"
+systemctl daemon-reload
+systemctl start ansible-pull.path
 
 finish ansible-pull

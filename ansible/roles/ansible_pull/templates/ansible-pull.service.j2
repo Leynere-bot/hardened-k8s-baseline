@@ -1,0 +1,15 @@
+# Applies the last commit of main, when the maintainer signed it. ansible-pull.timer
+# starts it. systemd never runs it twice at once.
+[Unit]
+Description=Apply the last signed commit of main
+After=network-online.target
+Wants=network-online.target
+
+# No sandbox: Ansible changes the whole system.
+[Service]
+Type=oneshot
+# Ansible keeps its temporary files there.
+Environment=HOME=/root
+ExecStart=/usr/local/sbin/ansible-pull-signed {{ ansible_pull_repository }} {{ ansible_pull_inventory }}
+# A run that hangs ends before the next one.
+TimeoutStartSec=50min

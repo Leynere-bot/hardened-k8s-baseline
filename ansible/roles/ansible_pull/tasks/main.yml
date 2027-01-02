@@ -33,3 +33,32 @@
     owner: root
     group: root
     mode: "0755"
+
+- name: Copy the service, and what waits for the age key
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - ansible-pull.service
+    - ansible-pull.path
+
+- name: Copy the timer
+  ansible.builtin.copy:
+    src: ansible-pull.timer
+    dest: /etc/systemd/system/ansible-pull.timer
+    owner: root
+    group: root
+    mode: "0644"
+
+# The age key arrives after the first run of Ansible: systemd waits for it, and
+# starts the timer. The service is never restarted here: it can be the one that
+# runs this playbook.
+- name: Wait for the age key, then run the script every hour
+  ansible.builtin.systemd_service:
+    name: ansible-pull.path
+    enabled: true
+    state: started
+    daemon_reload: true
