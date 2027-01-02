@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tests what applies the signed commits, in the container of `task test-ansible`,
-# on a local repository with a small playbook. The keys are made here, and
-# trusted by nothing else.
+# on a local repository with a small playbook, and with a local server in place of
+# the dead man's switch. The keys are made here, and trusted by nothing else.
 #
 #   pull.sh on      once the playbook ran with the age key and the token
 set -euo pipefail
@@ -24,6 +24,9 @@ collections="$tmp/collections"
 origin="$tmp/origin.git"
 source="$tmp/source"
 keys="$tmp/keys"
+# One line for each call of the dead man's switch.
+calls="$tmp/calls"
+secret=invented-secret-address
 
 # new_key <name> [<option of gpg>...]: makes a key, and writes its public part and
 # its fingerprint. A subkey signs, as with a key whose primary part is kept away.
@@ -66,7 +69,12 @@ trust() {
   cp "$tmp/$1.fingerprint" "$trusted/signing-key.fingerprint"
 }
 
-pull() { /usr/local/sbin/ansible-pull-signed "$origin" ansible/inventory/example.yml; }
+# Its output is in $tmp/last, and the one of every run in $tmp/outputs.
+pull() {
+  PATH="$tmp/watch:$PATH" CURL_CA_BUNDLE="$tmp/server.crt" no_proxy=localhost \
+    /usr/local/sbin/ansible-pull-signed "$origin" ansible/inventory/example.yml 2>&1 |
+    tee "$tmp/last" | tee -a "$tmp/outputs"
+}
 
 # What a refusal leaves as it was.
 traces() { cat "$ran" "$collections" "$state/commit" 2>&1 || true; }
@@ -87,6 +95,26 @@ applied() {
   diff <(printf '%s\n' "$@") "$ran" && diff <(echo "${hash[${!#}]}") "$state/commit" || got=1
   : >"$ran"
   return "$got"
+}
+
+# called <number>: the calls of the dead man's switch since the last time.
+called() {
+  local got=0
+  diff <(echo "$1") <(wc -l <"$calls") || got=1
+  : >"$calls"
+  return "$got"
+}
+
+# applied_and_says <text>: the run works, records its commit, and says this.
+applied_and_says() {
+  echo "${hash[hashes]}" >"$state/commit"
+  pull && applied fixed && grep -F "$1" "$tmp/last"
+}
+
+# The control: what is searched is not empty, and curl was watched.
+address_hidden() {
+  grep -q '^heartbeat: sent$' "$tmp/outputs" && grep -qx -- --config "$tmp/curl" || return 1
+  ! grep -F "$secret" "$tmp/outputs" "$tmp/curl"
 }
 
 installs() { diff <(echo "$1") <(wc -l <"$collections"); }
@@ -113,8 +141,8 @@ expired_signature() {
 }
 
 mkdir -m 0700 "$keys"
-mkdir -p "$tmp/bin" "$source"/{scripts,ansible/inventory}
-touch "$ran" "$collections"
+mkdir -p "$tmp/bin" "$tmp/watch" "$source"/{scripts,ansible/inventory}
+touch "$ran" "$collections" "$calls"
 
 # gpg-agent is there to sign only: the script has to work with the packages of the role.
 apt-get install -y --no-install-recommends gpg-agent >"$tmp/out" 2>&1 || { cat "$tmp/out"; exit 1; }
@@ -165,6 +193,59 @@ commit broken maintainer hashes second
 commit fixed maintainer broken second
 apt-get purge -y gpg-agent >"$tmp/out" 2>&1 || { cat "$tmp/out"; exit 1; }
 
+# The dead man's switch, over HTTPS and over HTTP. It answers what $tmp/answer says.
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 \
+  -subj /CN=localhost -addext subjectAltName=DNS:localhost \
+  -keyout "$tmp/server.key" -out "$tmp/server.crt" 2>"$tmp/out" || { cat "$tmp/out"; exit 1; }
+cat >"$tmp/server.py" <<'PY'
+import http.server, os, ssl, sys, threading
+
+os.chdir(sys.argv[1])
+
+
+class Switch(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        with open("calls", "a") as calls:
+            calls.write(self.path + "\n")
+        with open("answer") as answer:
+            self.send_response(int(answer.read()))
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def log_message(self, *args):
+        pass
+
+
+https, http_ = (http.server.ThreadingHTTPServer(("127.0.0.1", 0), Switch) for _ in range(2))
+context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+context.load_cert_chain("server.crt", "server.key")
+https.socket = context.wrap_socket(https.socket, server_side=True)
+with open("ports.new", "w") as ports:
+    print(https.server_port, http_.server_port, file=ports)
+os.rename("ports.new", "ports")
+threading.Thread(target=http_.serve_forever).start()
+https.serve_forever()
+PY
+echo 200 >"$tmp/answer"
+python3 -I "$tmp/server.py" "$tmp" &
+server=$!
+trap 'kill "$server" 2>/dev/null || true; rm -rf "$tmp"' EXIT
+until [[ -e "$tmp/ports" ]]; do
+  kill -0 "$server"
+  sleep 0.1
+done
+read -r https_port http_port <"$tmp/ports"
+# Notes what each curl is given, then starts the real one.
+cat >"$tmp/watch/curl" <<END
+#!/usr/bin/env bash
+{ printf '%s\n' "\$@"; env; } >>"$tmp/curl"
+exec /usr/bin/curl "\$@"
+END
+chmod +x "$tmp/watch/curl"
+heartbeat="$trusted/heartbeat-url"
+install -m 0600 /dev/null "$heartbeat"
+echo "https://localhost:$https_port/$secret" >"$heartbeat"
+
 push good
 trust maintainer
 expect "without a starting point: refused" 0 refused 'the last commit applied is missing'
@@ -193,15 +274,18 @@ trust maintainer
 push good
 expect "a good commit: the run works" 0 pull
 expect "a good commit: applied once, and recorded" 0 applied good
+expect "a good commit: one heartbeat, and none for the refusals before it" 0 called 1
 expect "a good commit: the collections are installed" 0 installs 1
 expect "the same commit again: the run works" 0 pull
 expect "the same commit again: applied again" 0 applied good
+expect "the same commit again: one heartbeat" 0 called 1
 expect "the same commit again: the collections are not installed again" 0 installs 1
 
 push start
 expect "an older signed commit forced onto main: refused" 0 refused 'does not descend from'
 push unrelated
 expect "a signed commit of a rewritten history: refused" 0 refused 'does not descend from'
+expect "these refusals: no heartbeat" 0 called 0
 
 push newer
 expect "a signed push between the check and the run: the run works" 0 pushed_meanwhile hashes
@@ -216,18 +300,42 @@ expect "an unsigned push between the check and the run: only the checked commit 
 expect "an unsigned push between the check and the run: the next run is refused" 0 \
   refused 'no valid signature'
 
+: >"$calls"
 push broken
 expect "a playbook that fails: the run fails" 2 pull
 expect "a playbook that fails: it ran" 0 diff <(echo broken) "$ran"
 expect "a playbook that fails: its commit is not recorded" 0 \
   diff <(echo "${hash[hashes]}") "$state/commit"
+expect "a playbook that fails: no heartbeat" 0 called 0
 : >"$ran"
 push fixed
 expect "a fix on top of it: the run works" 0 pull
 expect "a fix on top of it: applied, and recorded" 0 applied fixed
+expect "a fix on top of it: one heartbeat" 0 called 1
+
+echo 500 >"$tmp/answer"
+expect "the heartbeat gets an error: the run works, and says so" 0 \
+  applied_and_says 'heartbeat: the call failed, curl exit 22'
+expect "the heartbeat gets an error: tried four times" 0 called 4
+echo 200 >"$tmp/answer"
+echo "http://localhost:$http_port/$secret" >"$heartbeat"
+expect "a heartbeat without HTTPS: the run works, and says so" 0 \
+  applied_and_says 'heartbeat: the call failed, curl exit 1'
+expect "a heartbeat without HTTPS: no call" 0 called 0
+echo ' ' >"$heartbeat"
+expect "a blank address: the run works, and says so" 0 applied_and_says 'no heartbeat: '
+rm "$heartbeat"
+expect "no address: the run works, and says so" 0 applied_and_says 'no heartbeat: '
+expect "no address, or a blank one: no call" 0 called 0
+kill "$server"
+wait "$server" || true
+echo "https://localhost:$https_port/$secret" >"$heartbeat"
+expect "the heartbeat gets no answer: the run works, and says so" 0 \
+  applied_and_says 'heartbeat: the call failed, curl exit 7'
+expect "the address is in no output, no command line and no environment" 0 address_hidden
 
 # Without them, a later run is refused.
-rm "$trusted"/signing-key.{asc,fingerprint} "$state/commit"
+rm "$trusted"/signing-key.{asc,fingerprint} "$heartbeat" "$state/commit"
 rm -r "${state:?}"/{repo.git,checkout}
 
 finish ansible-pull

@@ -9,6 +9,9 @@
 #
 # What the server trusts is in /etc/ansible-pull, and the last commit applied in
 # /var/lib/ansible-pull/commit. The first-boot script (#52) writes them.
+#
+# After a success, it calls the address in /etc/ansible-pull/heartbeat-url, when
+# there is one: a dead man's switch, which warns when the calls stop.
 set -euo pipefail
 export LC_ALL=C.UTF-8 # an encoding that Ansible takes
 # No setting of git from elsewhere: one could name another program than gpg.
@@ -95,3 +98,22 @@ echo "$commit" >"$state/commit.new"
 sync "$state/commit.new"
 mv "$state/commit.new" "$state/commit"
 echo "applied: $commit"
+
+# The address is a secret: whoever has it can hide that the runs stopped. curl
+# reads it on its standard input, so it is on no command line, and what curl says
+# is dropped, since it can quote it. The commit is applied: no failure from here
+# on is one of the run.
+address="$(tr -d '[:space:]' 2>/dev/null <"$trusted/heartbeat-url")" || address=
+if [[ -z "$address" ]]; then
+  echo "no heartbeat: $trusted/heartbeat-url is missing or blank"
+  exit 0
+fi
+called=0
+printf 'url = "%s"\n' "$address" |
+  curl --config - --proto '=https' --fail --silent --max-time 10 --retry 3 \
+    --output /dev/null 2>/dev/null || called=$?
+if ((called == 0)); then
+  echo "heartbeat: sent"
+else
+  echo "heartbeat: the call failed, curl exit $called" >&2
+fi
