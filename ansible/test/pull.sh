@@ -353,7 +353,10 @@ class Switch(http.server.BaseHTTPRequestHandler):
         with open("calls", "a") as calls:
             calls.write(self.path + "\n")
         with open("answer") as answer:
-            self.send_response(int(answer.read()))
+            status = int(answer.read())
+        self.send_response(status)
+        if status == 302:
+            self.send_header("Location", "/moved")
         self.send_header("Content-Length", "0")
         self.end_headers()
 
@@ -481,8 +484,12 @@ echo "${hash[fixed]}" >"$state/started"
 
 echo 500 >"$tmp/answer"
 expect "the heartbeat gets an error: the run works, and says so" 0 \
-  applied_and_says 'heartbeat: the call failed, curl exit 22'
+  applied_and_says 'heartbeat: the call failed, curl exit 22, HTTP status 500'
 expect "the heartbeat gets an error: tried four times" 0 called 4
+echo 302 >"$tmp/answer"
+expect "the heartbeat gets a redirect: the run works, and says so" 0 \
+  applied_and_says 'heartbeat: the call failed, curl exit 0, HTTP status 302'
+expect "the heartbeat gets a redirect: not followed" 0 called 1
 echo 200 >"$tmp/answer"
 echo "http://localhost:$http_port/$secret" >"$heartbeat"
 expect "a heartbeat without HTTPS: the run works, and says so" 0 \

@@ -175,7 +175,7 @@ The playbook makes `/etc/ansible-pull` and `/var/lib/ansible-pull`, which only r
 - the hourly run applies nothing, and calls no dead man's switch, when the key, its fingerprint or the starting point is missing, when the fingerprint is a short key ID, or when the commit is unsigned, signed by another key, even one that is in the key file, signed by an expired or a revoked key, older than the last one applied or started, or from another history;
 - a push between the check and the run changes nothing: only the checked commit is applied and recorded;
 - a playbook that fails is not recorded as applied and gives no call. After it, an older signed commit is refused, even the last one applied, and a signed fix is applied;
-- a success gives one call. Without the address, or when the call fails, the run still succeeds and says so, and the address is in no output, command line or environment of a process;
+- a success gives one call. Without the address, or when the call fails or gets a redirect, the run still succeeds and says so, and the address is in no output, command line or environment of a process;
 - without the `age` key, after a restart too, the timer never starts. It starts when the key appears, without Ansible, and after a restart. Two runs are one hour apart;
 - this repository's own playbook, in a signed commit of a local repository, runs through the installed service and changes nothing.
 
@@ -200,7 +200,7 @@ A refusal applies nothing, leaves nothing of the commit on the disk, and the nex
 | `sudo systemctl stop ansible-pull.path ansible-pull.timer` | Pauses it, until the next restart of the server or the next run of the playbook. Stop both together: `ansible-pull.path` starts the timer again when it is stopped alone. A run that has started goes on |
 | `sudo systemctl start ansible-pull.path` | Ends the pause |
 
-**The dead man's switch** is a service outside the server that sends an email when the calls stop. Any one that takes a GET on a secret HTTPS address works. Set its period to one hour, and its grace time to more than a run takes. Without `/etc/ansible-pull/heartbeat-url`, the runs go on, and nobody is told when they stop.
+**The dead man's switch** is a service outside the server that sends an email when the calls stop. Any one that takes a GET on a secret HTTPS address works, when it answers with a 2xx status: a redirect is not followed, and counts as a failed call. Set its period to one hour, and its grace time to more than a run takes. Without `/etc/ansible-pull/heartbeat-url`, the runs go on, and nobody is told when they stop.
 
 **After a rewrite of the history of `main`, or with a new signing key**, every run is refused until a rebuild gives the server its new starting point or key: the playbook never changes them.
 

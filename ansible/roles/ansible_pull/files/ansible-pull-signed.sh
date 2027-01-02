@@ -137,18 +137,19 @@ echo "applied: $commit"
 # The address is a secret: whoever has it can hide that the runs stopped. curl
 # reads it on its standard input, so it is on no command line, and what curl says
 # is dropped, since it can quote it. The commit is applied: no failure from here
-# on is one of the run.
+# on is one of the run. A redirect is a failure: curl does not follow it, and exits
+# 0 all the same.
 address="$(tr -d '[:space:]' 2>/dev/null <"$trusted/heartbeat-url")" || address=
 if [[ -z "$address" ]]; then
   echo "no heartbeat: $trusted/heartbeat-url is missing or blank"
   exit 0
 fi
 called=0
-printf 'url = "%s"\n' "$address" |
+answer="$(printf 'url = "%s"\n' "$address" |
   curl --config - --proto '=https' --fail --silent --max-time 10 --retry 3 \
-    --output /dev/null 2>/dev/null || called=$?
-if ((called == 0)); then
+    --output /dev/null --write-out '%{http_code}' 2>/dev/null)" || called=$?
+if ((called == 0)) && [[ "$answer" == 2?? ]]; then
   echo "heartbeat: sent"
 else
-  echo "heartbeat: the call failed, curl exit $called" >&2
+  echo "heartbeat: the call failed, curl exit $called, HTTP status ${answer:-none}" >&2
 fi
