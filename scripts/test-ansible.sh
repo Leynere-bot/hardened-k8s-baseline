@@ -200,3 +200,45 @@ inside '
   fi
   echo "ok   a collection that needs a newer Ansible is refused"
 '
+
+# Nothing may listen when the firewall does not load at boot. Debian's cloud image
+# has the two services of systemd too, and both start before sysinit.target.
+inside '
+  apt-get install -y --no-install-recommends systemd-resolved >/tmp/out 2>&1 || { cat /tmp/out; exit 1; }
+  systemctl enable systemd-networkd.service systemd-resolved.service
+  # The server gets its network card once it started: nothing may wait for it.
+  systemctl mask systemd-networkd-wait-online.service
+  echo broken >/etc/firewall.nft
+'
+docker restart "$server" >/dev/null
+booted
+# shellcheck disable=SC2016
+inside '
+  failed=0
+  if nft list table inet firewall >/dev/null 2>&1; then
+    echo "FAIL the firewall loads from a broken file: the test proves nothing" >&2
+    failed=1
+  fi
+  for unit in {ssh,cloudflared,systemd-networkd,systemd-resolved}.service; do
+    # Not is-active: a service that starts, fails and starts again is not active.
+    state="$(systemctl show --property ActiveState --value "$unit")"
+    if [[ "$state" != inactive ]]; then
+      echo "FAIL $unit starts without the firewall: $state" >&2
+      failed=1
+    fi
+  done
+  if ss -Htuln | grep .; then
+    echo "FAIL the server listens without the firewall" >&2
+    failed=1
+  fi
+  exit "$failed"
+'
+# A closed port refuses: unlike a silent one, it shows that the scan got there.
+address="$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$server")"
+scan="$(docker run --rm "$image" nmap -n -Pn -sS -p- --max-retries 10 "$address")"
+if ! grep -qF 'Not shown: 65535 closed tcp ports (reset)' <<<"$scan"; then
+  echo "$scan"
+  echo "FAIL a port answers from outside without the firewall" >&2
+  exit 1
+fi
+echo "ok   without the firewall, after a restart, nothing listens and no port answers"
