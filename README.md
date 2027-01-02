@@ -113,7 +113,7 @@ The server runs Debian 13, with Debian's own `ansible-core`. [ADR 0003](docs/adr
 | `task update-collections` | Writes the SHA-256 of each archive in `ansible/requirements.sha256`, after a change of the versions |
 | `task update-cloudflared` | Writes the SHA-256 of `cloudflared` in [`version.env`](ansible/roles/cloudflared/files/version.env), after a change of its version |
 | `task test-collections` | Tests that install on invented collections, without the network |
-| `task test-ansible` | Sets up a Debian 13 container with `ansible/site.yml`: a run that fails on purpose, then without the `age` key, then with it, first without a token for the tunnel. Restarts it once without the key and once with it, and tests it. Needs Docker and the network |
+| `task test-ansible` | Sets up a Debian 13 container with `ansible/site.yml`: a run that fails on purpose, then without the `age` key, then with it, first without a token for the tunnel. Restarts it once without the key and once with it, tests it, and gives [the hourly run](#the-hourly-run) signed and unsigned commits. Needs Docker and the network |
 
 `task collections` installs nothing when a hash is wrong, missing or left over, and what was installed before stays.
 
@@ -125,6 +125,7 @@ The server runs Debian 13, with Debian's own `ansible-core`. [ADR 0003](docs/adr
 | `os_hardening` of `devsec.hardening` | The settings of the kernel, of the accounts and of the audit logs | IP forwarding stays on: the pods need it. No password expires: the role's 60 days could shut the maintainer out. The role leaves ufw alone: the firewall is nftables |
 | `ssh_hardening` of `devsec.hardening` | SSH takes a key only, and refuses root | SSH offers its ed25519 host key only, and keeps the one it has: `task rebuild` (#4) records it, and requires it afterwards |
 | `updates` | The clock in UTC, and [the daily updates](#updates), which wait for the `age` key and the token of the tunnel | |
+| `ansible_pull` | [The hourly run](#the-hourly-run), which applies the signed commits of `main` once the `age` key is there. It installs `git`, `gpg`, `curl` and `ca-certificates`, from Debian | |
 | `cloudflared` | The pinned version of `cloudflared`, as a service that starts with the server. It is the last one, since its restart can cut the session of Ansible | |
 
 The default account keeps its `sudo` without a password ([ADR 0001](docs/adr/0001-bootstrap.md)).
@@ -144,7 +145,13 @@ Other parts of the repository use the same files:
 | [`version.env`](ansible/roles/cloudflared/files/version.env) | The version of `cloudflared` and the SHA-256 of its Linux amd64 binary, in lines that a shell script can source | The first-boot script (#52) |
 | [`cloudflared.service`](ansible/roles/cloudflared/files/cloudflared.service) | The service, with no variable | The first-boot script (#52) |
 | `/etc/cloudflared/token`, on the server | The tunnel's token, which only root reads. Ansible never writes it | The first-boot script (#52) and `task rebuild` (#53) write it |
-| `age_key_file`, in [`ansible/site.yml`](ansible/site.yml) | The path of the `age` key on the server | `task rebuild` (#53) writes the key there, and #50 reads it |
+| `age_key_file`, in [`ansible/site.yml`](ansible/site.yml) | The path of the `age` key on the server | `task rebuild` (#53) writes the key there, and `ansible-pull.path` waits for it |
+| `/etc/ansible-pull/signing-key.asc`, on the server | The maintainer's public key, as `gpg --armor --export` writes it | The first-boot script (#52) writes it |
+| `/etc/ansible-pull/signing-key.fingerprint`, on the server | The full fingerprint of that primary key, alone in the file: 40 hex digits, in capitals and without spaces | The first-boot script (#52) writes it |
+| `/var/lib/ansible-pull/commit`, on the server | The last commit applied, alone in the file: its full hash, 40 hex digits in small letters | The first-boot script (#52) writes the starting point, then each run that succeeds replaces it |
+| `/etc/ansible-pull/heartbeat-url`, on the server | The secret `https://` address of the dead man's switch, alone in the file | The maintainer or `task rebuild` (#53) writes it |
+
+The playbook makes `/etc/ansible-pull` and `/var/lib/ansible-pull`, which only root opens, but never writes these four files.
 
 `task test-ansible` checks that:
 
@@ -163,9 +170,38 @@ Other parts of the repository use the same files:
 - the default account logs in with its key and uses `sudo`, even with an expired password, and root and passwords are refused;
 - an update that also changes a file of the server is installed, and the server's file is kept;
 - a reboot that an update asks for is scheduled for 04:00 UTC;
-- a collection that needs a newer Ansible than Debian's is refused.
+- a collection that needs a newer Ansible than Debian's is refused;
+- the hourly run applies nothing, and calls no dead man's switch, when the key, its fingerprint or the starting point is missing, when the fingerprint is a short key ID, or when the commit is unsigned, signed by another key, even one that is in the key file, signed by an expired key, older than the last one applied, or from another history;
+- a push between the check and the run changes nothing: only the checked commit is applied and recorded;
+- a playbook that fails is not recorded and gives no call, and a signed fix is applied after it;
+- a success gives one call. Without the address, or when the call fails, the run still succeeds and says so, and the address is in no output, command line or environment of a process;
+- without the `age` key, after a restart too, the timer never starts. It starts when the key appears, without Ansible, and after a restart. Two runs are one hour apart;
+- this repository's own playbook, in a signed commit of a local repository, runs through the installed service and changes nothing.
 
-The server of the test runs in a user namespace, as with a rootless Docker: root there, and so a package or a collection, has no right on the machine that runs the test. It writes the settings of the kernel on a copy, but for those of the network, which are its own. Four things are only seen on the server: auditd, which cannot start in a container, a real reboot, a connection of `cloudflared` to Cloudflare, and SSH through Access.
+The server of the test runs in a user namespace, as with a rootless Docker: root there, and so a package or a collection, has no right on the machine that runs the test. It writes the settings of the kernel on a copy, but for those of the network, which are its own. Seven things are only seen on the server: auditd, which cannot start in a container, a real reboot, a connection of `cloudflared` to Cloudflare, SSH through Access, a run that the timer starts at its real hour, a fetch from GitHub by that run, and the email of the dead man's switch.
+
+### The hourly run
+
+Once the `age` key is there, the server applies the last commit of `main` by itself, every hour, at half past. [`ansible-pull-signed`](ansible/roles/ansible_pull/files/ansible-pull-signed.sh) does it, in this order:
+
+1. It fetches `main` once. From there on it uses that exact commit only, whatever is pushed in the meantime.
+2. It refuses the commit unless the maintainer's key signed it, found by its full fingerprint. GitHub's own key is refused, so a merge made on GitHub's website is not applied until the tip of `main` is signed by the maintainer. A key that is expired, or revoked in the server's copy, is refused too.
+3. It refuses the commit unless it is the last one applied, or descends from it: nobody can bring an older signed commit back.
+4. It runs `ansible/site.yml` from that commit, even when nothing is new: this puts back what was changed by hand.
+5. After a success only, it records the commit, then calls the dead man's switch.
+
+A refusal applies nothing, and the next hour tries again. Only the last commit is checked: a signature on it also covers the commits below it.
+
+| On the server | What it does |
+|---|---|
+| `sudo systemctl start ansible-pull.service` | Runs it now, and waits for the end |
+| `sudo journalctl -u ansible-pull.service` | Shows the runs, with the reason of a refusal |
+| `sudo systemctl stop ansible-pull.path ansible-pull.timer` | Pauses it, until the next restart of the server or the next run of the playbook. Stop both together: `ansible-pull.path` starts the timer again when it is stopped alone. A run that has started goes on |
+| `sudo systemctl start ansible-pull.path` | Ends the pause |
+
+**The dead man's switch** is a service outside the server that sends an email when the calls stop. Any one that takes a GET on a secret HTTPS address works. Set its period to one hour, and its grace time to more than a run takes. Without `/etc/ansible-pull/heartbeat-url`, the runs go on, and nobody is told when they stop.
+
+**After a rewrite of the history of `main`, or with a new signing key**, every run is refused until a rebuild gives the server its new starting point or key: the playbook never changes them.
 
 ## Updates
 
