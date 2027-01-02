@@ -19,6 +19,8 @@ export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
 
 trusted=/etc/ansible-pull
 state=/var/lib/ansible-pull
+# Far above the whole history, which is under 1 MB: this repository is text.
+fetch_limit_mb=50
 
 if (($# != 2)); then
   echo "usage: ansible-pull-signed <repository> <inventory>" >&2
@@ -41,18 +43,31 @@ fingerprint="$(cat "$trusted/signing-key.fingerprint")" ||
 applied="$(cat "$state/commit")" || refuse "the last commit applied is missing"
 [[ "$applied" =~ ^[0-9a-f]{40}$ ]] || refuse "the last commit applied is not a full hash"
 
+# What a run fetches goes with it, so a refused commit does not stay on the disk.
+# The name is always the same: a run that was killed is cleaned by the next one.
+run="$state/run"
+trap 'rm -rf "$run"' EXIT
+rm -rf "$run"
+mkdir -m 0700 "$run"
+
 # The only fetch from the repository. From here on, only $commit counts.
-git init --quiet --bare "$state/repo.git"
-git -C "$state/repo.git" fetch --quiet --no-tags "$repository" +refs/heads/main:refs/heads/main
-commit="$(git -C "$state/repo.git" rev-parse --verify 'refs/heads/main^{commit}')"
+# The limit is one of each file: unpackLimit keeps the download in a single one.
+fetched="$run/repo.git"
+git init --quiet --bare "$fetched"
+(
+  ulimit -f $((fetch_limit_mb * 1024))
+  git -C "$fetched" -c fetch.unpackLimit=1 fetch --quiet --no-tags "$repository" \
+    +refs/heads/main:refs/heads/main
+) || refuse "main cannot be fetched, or is over $fetch_limit_mb MB"
+commit="$(git -C "$fetched" rev-parse --verify 'refs/heads/main^{commit}')"
 
 # A keyring for this check alone, with nothing but the key of the server.
-keyring="$(mktemp -d)"
-trap 'rm -rf "$keyring"' EXIT
+keyring="$run/keyring"
+mkdir -m 0700 "$keyring"
 # --no-autostart: there is no gpg-agent, and a public key needs none.
 GNUPGHOME="$keyring" gpg --batch --quiet --no-autostart --import "$trusted/signing-key.asc" ||
   refuse "the signing key cannot be read"
-signature="$(GNUPGHOME="$keyring" git -C "$state/repo.git" verify-commit --raw "$commit" 2>&1)" ||
+signature="$(GNUPGHOME="$keyring" git -C "$fetched" verify-commit --raw "$commit" 2>&1)" ||
   refuse "$commit has no valid signature of the maintainer"
 # GOODSIG: not the one of a key that is expired or revoked. The last field of
 # VALIDSIG is the fingerprint of the primary key, also when a subkey signed.
@@ -63,13 +78,13 @@ awk -v want="$fingerprint" '
   refuse "$commit has no valid signature of the maintainer"
 
 # The same commit passes: each run puts back what was changed by hand.
-git -C "$state/repo.git" merge-base --is-ancestor "$applied" "$commit" ||
+git -C "$fetched" merge-base --is-ancestor "$applied" "$commit" ||
   refuse "$commit does not descend from $applied, the last commit applied"
 
 # Nothing of the commit was used before this line.
 checkout="$state/checkout"
 if [[ ! -e "$checkout" ]]; then
-  git clone --quiet --no-checkout "$state/repo.git" "$checkout"
+  git clone --quiet --no-checkout "$fetched" "$checkout"
 fi
 git -C "$checkout" fetch --quiet origin
 git -C "$checkout" checkout --quiet --force --detach "$commit"
@@ -89,7 +104,7 @@ fi
 # name of this machine, which the inventory does not have. Never --force: it runs
 # the playbook even when the checkout failed.
 cd "$state"
-ansible-pull --url "$state/repo.git" --checkout "$commit" --directory "$checkout" \
+ansible-pull --url "$fetched" --checkout "$commit" --directory "$checkout" \
   --inventory "$inventory" --limit server ansible/site.yml
 
 # On the disk before it takes the place of the old one: a power cut leaves one of

@@ -184,13 +184,13 @@ The server of the test runs in a user namespace, as with a rootless Docker: root
 
 Once the `age` key is there, the server applies the last commit of `main` by itself, every hour, at half past. [`ansible-pull-signed`](ansible/roles/ansible_pull/files/ansible-pull-signed.sh) does it, in this order:
 
-1. It fetches `main` once. From there on it uses that exact commit only, whatever is pushed in the meantime.
+1. It fetches `main` once. From there on it uses that exact commit only, whatever is pushed in the meantime. A download over 50 MB is refused.
 2. It refuses the commit unless the maintainer's key signed it, found by its full fingerprint. GitHub's own key is refused, so a merge made on GitHub's website is not applied until the tip of `main` is signed by the maintainer. A key that is expired, or revoked in the server's copy, is refused too.
 3. It refuses the commit unless it is the last one applied, or descends from it: nobody can bring an older signed commit back.
 4. It runs `ansible/site.yml` from that commit, even when nothing is new: this puts back what was changed by hand.
 5. After a success only, it records the commit, then calls the dead man's switch.
 
-A refusal applies nothing, and the next hour tries again. Only the last commit is checked: a signature on it also covers the commits below it.
+A refusal applies nothing, leaves nothing of the commit on the disk, and the next hour tries again. Only the last commit is checked: a signature on it also covers the commits below it.
 
 | On the server | What it does |
 |---|---|

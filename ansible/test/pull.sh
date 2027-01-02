@@ -148,8 +148,11 @@ pull() {
     tee "$tmp/last" | tee -a "$tmp/outputs"
 }
 
-# What a refusal leaves as it was.
-traces() { cat "$ran" "$collections" "$state/commit" 2>&1 || true; }
+# What a refusal leaves as it was: no object of the commit stays on the disk.
+traces() {
+  cat "$ran" "$collections" "$state/commit" 2>&1 || true
+  find "$state" | sort
+}
 
 # refused <reason>: the run fails, says why, and applies nothing.
 refused() {
@@ -290,6 +293,11 @@ commit hashes maintainer newer second
 commit late unsigned hashes second
 commit broken maintainer hashes second
 commit fixed maintainer broken second
+# Each file is below the limit of a download, and all of them are above it.
+mkdir "$source/big"
+for part in {1..4}; do head -c 20M /dev/urandom >"$source/big/$part"; done
+commit big unsigned start
+rm -r "$source/big"
 
 # The real playbook, last. Its inventory has what test-ansible.sh gives by hand.
 rm -r "$source"/{ansible,scripts}
@@ -377,6 +385,8 @@ trust maintainer
 
 push unsigned
 expect "an unsigned commit: refused" 0 refused 'no valid signature'
+push big
+expect "a commit too big to download: refused" 0 refused 'main cannot be fetched'
 push other
 expect "a commit signed by another key: refused" 0 refused 'no valid signature'
 cp "$tmp/both.asc" "$trusted/signing-key.asc"
@@ -483,7 +493,7 @@ expect "the real playbook, through the service: cloudflared is the same process"
 systemctl stop ansible-pull.path
 systemctl stop ansible-pull.{timer,service}
 rm "$trusted"/signing-key.{asc,fingerprint} "$state/commit"
-rm -r "${state:?}"/{repo.git,checkout} "$origin" "$drop_in"
+rm -r "${state:?}/checkout" "$origin" "$drop_in"
 systemctl daemon-reload
 systemctl start ansible-pull.path
 
