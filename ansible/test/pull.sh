@@ -4,7 +4,7 @@
 # the dead man's switch. The keys are made here, and trusted by nothing else.
 # Then the real playbook runs from that repository, through the installed service.
 #
-#   pull.sh held    without the age key, once the container restarted
+#   pull.sh held    without the age key, before and after a restart of the container
 #   pull.sh key     once the age key is there, before another run of the playbook
 #   pull.sh on      once the playbook ran with the age key and the token
 #   pull.sh after   then once the container restarted
@@ -58,6 +58,8 @@ case "$mode" in
     for unit in ansible-pull.{timer,service}; do
       expect "without the age key: $unit never started" 0 never_started "$unit"
     done
+    expect "only root opens what the server trusts, and what it applied" 0 \
+      diff <(printf 'root 700\nroot 700\n') <(stat --format '%U %a' "$trusted" "$state")
     ;;
   key)
     expect "the age key appears: the timer starts, without Ansible" 0 timer_runs

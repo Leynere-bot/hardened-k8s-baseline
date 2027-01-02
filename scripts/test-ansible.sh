@@ -148,6 +148,7 @@ inside 'bash ansible/test/access.sh failed'
 inside "$play"
 unchanged 'without the age key, the second run'
 inside 'bash ansible/test/cloudflared.sh held'
+inside 'bash ansible/test/pull.sh held'
 docker restart "$server" >/dev/null
 booted
 inside 'bash ansible/test/updates.sh held'
