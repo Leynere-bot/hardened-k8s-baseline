@@ -44,7 +44,8 @@ applied="$(cat "$state/commit")" || refuse "the last commit applied is missing"
 [[ "$applied" =~ ^[0-9a-f]{40}$ ]] || refuse "the last commit applied is not a full hash"
 
 # What a run fetches goes with it, so a refused commit does not stay on the disk.
-# The name is always the same: a run that was killed is cleaned by the next one.
+# The name is always the same: the next run deletes what a power cut left there,
+# such as a lock of git or an empty object, which would refuse every later run.
 run="$state/run"
 trap 'rm -rf "$run"' EXIT
 rm -rf "$run"
@@ -82,21 +83,25 @@ git -C "$fetched" merge-base --is-ancestor "$applied" "$commit" ||
   refuse "$commit does not descend from $applied, the last commit applied"
 
 # Nothing of the commit was used before this line.
-checkout="$state/checkout"
-if [[ ! -e "$checkout" ]]; then
-  git clone --quiet --no-checkout "$fetched" "$checkout"
-fi
-git -C "$checkout" fetch --quiet origin
+checkout="$run/checkout"
+git clone --quiet --no-checkout "$fetched" "$checkout"
 git -C "$checkout" checkout --quiet --force --detach "$commit"
 
-# Only when their hashes change: an outage of Galaxy must not stop every run. The
-# script deletes this copy with the old collections.
+# Kept between the runs, and installed only when their hashes change: an outage of
+# Galaxy must not stop every run. The copy of the hashes goes first and comes back
+# last, once the collections are on the disk: a power cut means a new install.
 hashes="$checkout/ansible/requirements.sha256"
-installed="$checkout/ansible/collections/.requirements.sha256"
-if ! cmp --quiet "$hashes" "$installed"; then
+collections="$state/collections"
+if ! cmp --quiet "$hashes" "$collections.sha256"; then
   bash "$checkout/scripts/collections.sh" install
-  cp "$hashes" "$installed"
+  rm -f "$collections.sha256"
+  rm -rf "$collections"
+  mv "$checkout/ansible/collections" "$collections"
+  sync --file-system "$state"
+  cp "$hashes" "$collections.sha256"
 fi
+# In place of the path in ansible.cfg, which is in the checkout.
+export ANSIBLE_COLLECTIONS_PATH="$collections"
 
 # From this folder, where the relative path of the inventory leads nowhere:
 # ansible-pull would use an inventory that it finds before its checkout, match no

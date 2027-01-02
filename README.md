@@ -190,7 +190,7 @@ Once the `age` key is there, the server applies the last commit of `main` by its
 4. It runs `ansible/site.yml` from that commit, even when nothing is new: this puts back what was changed by hand.
 5. After a success only, it records the commit, then calls the dead man's switch.
 
-A refusal applies nothing, leaves nothing of the commit on the disk, and the next hour tries again. Only the last commit is checked: a signature on it also covers the commits below it.
+A refusal applies nothing, leaves nothing of the commit on the disk, and the next hour tries again. Only the last commit is checked: a signature on it also covers the commits below it. A run that is cut short, as by a power cut, does not stop the next one: each run starts from a new copy of the repository.
 
 | On the server | What it does |
 |---|---|

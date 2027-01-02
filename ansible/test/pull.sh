@@ -212,8 +212,8 @@ without_change() {
 
 # The ones of the commit, in place of the stand-in of this test.
 real_collections() {
-  cmp "$here/../requirements.sha256" "$state/checkout/ansible/collections/.requirements.sha256" &&
-    test -d "$state/checkout/ansible/collections/ansible_collections/devsec/hardening"
+  cmp "$here/../requirements.sha256" "$state/collections.sha256" &&
+    test -d "$state/collections/ansible_collections/devsec/hardening"
 }
 
 installs() { diff <(echo "$1") <(wc -l <"$collections"); }
@@ -229,6 +229,27 @@ exec /usr/bin/ansible-pull "\$@"
 END
   chmod +x "$tmp/bin/ansible-pull"
   PATH="$tmp/bin:$PATH" pull && diff <(echo "${hash[$1]}") <(git -C "$origin" rev-parse main)
+}
+
+# killed: runs the script, which dies right before the real ansible-pull starts, as
+# in a power cut while git writes: locks stay, and the objects are empty.
+killed() {
+  cat >"$tmp/bin/ansible-pull" <<'END'
+#!/usr/bin/env bash
+set -e
+while (($# > 1)); do
+  case "$1" in
+    --url) repository="$2" ;;
+    --directory) checkout="$2" ;;
+  esac
+  shift
+done
+touch "$repository/refs/heads/main.lock" "$checkout/.git/index.lock"
+find "$repository/objects" "$checkout/.git/objects" -type f -exec truncate --size 0 {} +
+kill -KILL "$PPID"
+END
+  chmod +x "$tmp/bin/ansible-pull"
+  PATH="$tmp/bin:$PATH" pull
 }
 
 # whole_signature <name of the key> <status>: it signed while it was valid, and only
@@ -443,6 +464,14 @@ expect "a fix on top of it: the run works" 0 pull
 expect "a fix on top of it: applied, and recorded" 0 applied fixed
 expect "a fix on top of it: one heartbeat" 0 called 1
 
+expect "a run is killed while git writes" 137 killed
+expect "after a killed run: the next run works" 0 pull
+expect "after a killed run: the next run applies the commit" 0 applied fixed
+expect "after a killed run: one heartbeat" 0 called 1
+expect "after a killed run: the collections are not installed again" 0 installs 2
+expect "after a run: only the commit and the collections stay" 0 \
+  diff <(printf '%s\n' collections collections.sha256 commit) <(ls "$state")
+
 echo 500 >"$tmp/answer"
 expect "the heartbeat gets an error: the run works, and says so" 0 \
   applied_and_says 'heartbeat: the call failed, curl exit 22'
@@ -493,7 +522,7 @@ expect "the real playbook, through the service: cloudflared is the same process"
 systemctl stop ansible-pull.path
 systemctl stop ansible-pull.{timer,service}
 rm "$trusted"/signing-key.{asc,fingerprint} "$state/commit"
-rm -r "${state:?}/checkout" "$origin" "$drop_in"
+rm -r "${state:?}"/{collections,collections.sha256} "$origin" "$drop_in"
 systemctl daemon-reload
 systemctl start ansible-pull.path
 
