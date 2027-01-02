@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+# Applies the last commit of main to this server, when the maintainer signed it.
+#
+#   ansible-pull-signed <repository> <inventory, relative to the repository>
+#
+# It fetches main once, and keeps the full hash of that commit: what is checked is
+# what runs, whatever is pushed in the meantime. The commit is refused unless the
+# maintainer's key signed it and it descends from the last one applied.
+#
+# What the server trusts is in /etc/ansible-pull, and the last commit applied in
+# /var/lib/ansible-pull/commit. The first-boot script (#52) writes them.
+set -euo pipefail
+export LC_ALL=C.UTF-8 # an encoding that Ansible takes
+# No setting of git from elsewhere: one could name another program than gpg.
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
+
+trusted=/etc/ansible-pull
+state=/var/lib/ansible-pull
+
+if (($# != 2)); then
+  echo "usage: ansible-pull-signed <repository> <inventory>" >&2
+  exit 2
+fi
+repository="$1"
+inventory="$2"
+
+refuse() {
+  echo "refused: $1. Nothing was applied." >&2
+  exit 1
+}
+
+# The whole fingerprint: a short key ID can be forged.
+fingerprint="$(cat "$trusted/signing-key.fingerprint")" ||
+  refuse "the fingerprint of the signing key is missing"
+[[ "$fingerprint" =~ ^[0-9A-F]{40}$ ]] ||
+  refuse "the fingerprint of the signing key is not 40 capital hex digits"
+[[ -s "$trusted/signing-key.asc" ]] || refuse "the signing key is missing"
+applied="$(cat "$state/commit")" || refuse "the last commit applied is missing"
+[[ "$applied" =~ ^[0-9a-f]{40}$ ]] || refuse "the last commit applied is not a full hash"
+
+# The only fetch from the repository. From here on, only $commit counts.
+git init --quiet --bare "$state/repo.git"
+git -C "$state/repo.git" fetch --quiet --no-tags "$repository" +refs/heads/main:refs/heads/main
+commit="$(git -C "$state/repo.git" rev-parse --verify 'refs/heads/main^{commit}')"
+
+# A keyring for this check alone, with nothing but the key of the server.
+keyring="$(mktemp -d)"
+trap 'rm -rf "$keyring"' EXIT
+# --no-autostart: there is no gpg-agent, and a public key needs none.
+GNUPGHOME="$keyring" gpg --batch --quiet --no-autostart --import "$trusted/signing-key.asc" ||
+  refuse "the signing key cannot be read"
+signature="$(GNUPGHOME="$keyring" git -C "$state/repo.git" verify-commit --raw "$commit" 2>&1)" ||
+  refuse "$commit has no valid signature of the maintainer"
+# GOODSIG: not the one of a key that is expired or revoked. The last field of
+# VALIDSIG is the fingerprint of the primary key, also when a subkey signed.
+awk -v want="$fingerprint" '
+  $1 == "[GNUPG:]" && $2 == "GOODSIG" { good++ }
+  $1 == "[GNUPG:]" && $2 == "VALIDSIG" { valid++; key = $NF }
+  END { exit !(good == 1 && valid == 1 && key == want) }' <<<"$signature" ||
+  refuse "$commit has no valid signature of the maintainer"
+
+# The same commit passes: each run puts back what was changed by hand.
+git -C "$state/repo.git" merge-base --is-ancestor "$applied" "$commit" ||
+  refuse "$commit does not descend from $applied, the last commit applied"
+
+# Nothing of the commit was used before this line.
+checkout="$state/checkout"
+if [[ ! -e "$checkout" ]]; then
+  git clone --quiet --no-checkout "$state/repo.git" "$checkout"
+fi
+git -C "$checkout" fetch --quiet origin
+git -C "$checkout" checkout --quiet --force --detach "$commit"
+
+# Only when their hashes change: an outage of Galaxy must not stop every run. The
+# script deletes this copy with the old collections.
+hashes="$checkout/ansible/requirements.sha256"
+installed="$checkout/ansible/collections/.requirements.sha256"
+if ! cmp --quiet "$hashes" "$installed"; then
+  bash "$checkout/scripts/collections.sh" install
+  cp "$hashes" "$installed"
+fi
+
+# From this folder, where the relative path of the inventory leads nowhere:
+# ansible-pull would use an inventory that it finds before its checkout, match no
+# host, and skip the checkout without a word. Without --limit, it looks for the
+# name of this machine, which the inventory does not have. Never --force: it runs
+# the playbook even when the checkout failed.
+cd "$state"
+ansible-pull --url "$state/repo.git" --checkout "$commit" --directory "$checkout" \
+  --inventory "$inventory" --limit server ansible/site.yml
+
+# On the disk before it takes the place of the old one: a power cut leaves one of
+# the two, never an empty file that refuses every later run.
+echo "$commit" >"$state/commit.new"
+sync "$state/commit.new"
+mv "$state/commit.new" "$state/commit"
+echo "applied: $commit"

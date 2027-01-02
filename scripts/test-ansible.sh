@@ -3,8 +3,9 @@
 # runs the playbook with the ansible-core of Debian: once where it fails near its
 # end, then twice without the age key, then with it: twice without a token, where
 # it fails too, and twice with one. The second run of a pair that works has to
-# change nothing, and the container restarts after it. Needs Docker and the
-# network.
+# change nothing, and the container restarts after it. Before that last restart,
+# pull.sh gives commits to the script that applies only signed ones. Needs Docker
+# and the network.
 set -euo pipefail
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -171,6 +172,7 @@ inside '
 '
 unchanged 'with the age key, the second run'
 inside 'bash ansible/test/cloudflared.sh on'
+inside 'bash ansible/test/pull.sh on'
 
 docker restart "$server" >/dev/null
 booted

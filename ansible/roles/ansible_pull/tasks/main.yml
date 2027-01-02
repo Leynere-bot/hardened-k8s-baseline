@@ -1,0 +1,35 @@
+---
+# This role never writes what the server trusts: the signing key, its fingerprint
+# and the starting point come from the first-boot script (#52), never from a
+# commit. Nor does it write the address of the heartbeat, which is a secret.
+# Without the first three, the script refuses every commit.
+
+- name: Install what the script needs
+  ansible.builtin.apt:
+    name:
+      - ca-certificates
+      - curl
+      - git
+      - gpg
+    install_recommends: false
+
+- name: Make the folders of what the server trusts, and of what it applied
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+  loop:
+    - /etc/ansible-pull
+    - /var/lib/ansible-pull
+
+# It can be the one that runs this playbook: Ansible replaces a file with a rename,
+# so that run goes on with its own copy.
+- name: Copy the script that applies signed commits only
+  ansible.builtin.copy:
+    src: ansible-pull-signed.sh
+    dest: /usr/local/sbin/ansible-pull-signed
+    owner: root
+    group: root
+    mode: "0755"

@@ -103,6 +103,10 @@
     - name: Restart what the hardening of SSH changed
       ansible.builtin.meta: flush_handlers
 
+    - name: Install the script that applies signed commits only
+      ansible.builtin.import_role:
+        name: ansible_pull
+
     # The last role, for the same reason. Before the rebuild is finished, a restart
     # would shut the server out.
     - name: Install cloudflared, and restart it only once the rebuild is finished
