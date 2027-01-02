@@ -197,7 +197,7 @@ A refusal applies nothing, leaves nothing of the commit on the disk, and the nex
 |---|---|
 | `sudo systemctl start ansible-pull.service` | Runs it now, and waits for the end |
 | `sudo journalctl -u ansible-pull.service` | Shows the runs, with the reason of a refusal |
-| `sudo systemctl stop ansible-pull.path ansible-pull.timer` | Pauses it, until the next restart of the server or the next run of the playbook. Stop both together: `ansible-pull.path` starts the timer again when it is stopped alone. A run that has started goes on |
+| `sudo systemctl stop ansible-pull.path ansible-pull.timer` | Pauses it, until the next restart of the server or the next run of the playbook. Stop both together: `ansible-pull.path` starts the timer again when it is stopped alone. A run in progress goes on, and its last task of the role `ansible_pull` starts `ansible-pull.path` again, which ends the pause. So, after this command, run `systemctl is-active ansible-pull.service`: if it prints `activating`, a run is in progress. Wait until it no longer does, then stop both again |
 | `sudo systemctl start ansible-pull.path` | Ends the pause |
 
 **The dead man's switch** is a service outside the server that sends an email when the calls stop. Any one that takes a GET on a secret HTTPS address works, when it answers with a 2xx status: a redirect is not followed, and counts as a failed call. Set its period to one hour, and its grace time to more than a run takes. Without `/etc/ansible-pull/heartbeat-url`, the runs go on, and nobody is told when they stop.
