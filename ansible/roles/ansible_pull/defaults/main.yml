@@ -1,0 +1,5 @@
+---
+# The tests put the address of a local repository here.
+ansible_pull_repository: https://github.com/Leynere/hardened-k8s-baseline.git
+# Relative to the repository.
+ansible_pull_inventory: ansible/inventory/example.yml

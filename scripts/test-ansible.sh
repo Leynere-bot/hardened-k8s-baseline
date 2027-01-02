@@ -3,8 +3,9 @@
 # runs the playbook with the ansible-core of Debian: once where it fails near its
 # end, then twice without the age key, then with it: twice without a token, where
 # it fails too, and twice with one. The second run of a pair that works has to
-# change nothing, and the container restarts after it. Needs Docker and the
-# network.
+# change nothing, and the container restarts after it. Before that last restart,
+# pull.sh gives commits to the script that applies only signed ones, and runs this
+# playbook from one of them. Needs Docker and the network.
 set -euo pipefail
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -68,10 +69,12 @@ booted() {
 
 # molecule_yml is the switch of os_hardening that leaves auditd alone: it cannot
 # start in a container.
+# pull.sh makes the repository: the service of the test never contacts GitHub.
 # ansible.log keeps what Ansible prints: cloudflared.sh looks for the token in it.
 play='ANSIBLE_LOG_PATH=/root/ansible.log ansible-playbook -i ansible/inventory/example.yml ansible/site.yml \
   --extra-vars "{\"molecule_yml\": {\"driver\": {\"name\": \"docker\"}}, \
-    \"cloudflared_releases\": \"file:///srv/cloudflared\"}"'
+    \"cloudflared_releases\": \"file:///srv/cloudflared\", \
+    \"ansible_pull_repository\": \"/srv/ansible-pull.git\"}"'
 # One role alone: its name follows.
 role='ansible node -i ansible/inventory/example.yml --playbook-dir ansible --become \
   --module-name include_role --args'
@@ -145,14 +148,18 @@ inside 'bash ansible/test/access.sh failed'
 inside "$play"
 unchanged 'without the age key, the second run'
 inside 'bash ansible/test/cloudflared.sh held'
+inside 'bash ansible/test/pull.sh held'
 docker restart "$server" >/dev/null
 booted
 inside 'bash ansible/test/updates.sh held'
+inside 'bash ansible/test/pull.sh held'
 inside 'bash ansible/test/cloudflared.sh restarted'
 
 # An invented one: only its presence counts.
 age_key="$(sed -n 's/^ *age_key_file: //p' "$repo/ansible/site.yml")"
 inside "install -D -m 0600 /dev/null '$age_key'; echo invented >'$age_key'"
+# Before any other run of the playbook.
+inside 'bash ansible/test/pull.sh key'
 # The tunnel has no token: the playbook fails, and the updates are held.
 for case in missing blank; do
   inside "play() { $play; }; export -f play; bash ansible/test/cloudflared.sh $case"
@@ -171,11 +178,13 @@ inside '
 '
 unchanged 'with the age key, the second run'
 inside 'bash ansible/test/cloudflared.sh on'
+inside 'bash ansible/test/pull.sh on'
 
 docker restart "$server" >/dev/null
 booted
 inside 'bash ansible/test/access.sh after'
 inside 'bash ansible/test/updates.sh on'
+inside 'bash ansible/test/pull.sh after'
 inside 'bash ansible/test/cloudflared.sh after'
 inside 'bash ansible/test/network.sh'
 

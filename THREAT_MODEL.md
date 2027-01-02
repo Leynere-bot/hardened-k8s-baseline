@@ -26,7 +26,7 @@ Controls on every account:
 
 ## Tokens and keys
 
-Every token and key is stored in the password manager with its scope written down, and fetched only when needed, never kept in a plain file. Two exceptions are in files on the server, which needs them to run: the `age` cluster key, which is in the password manager too, and the tunnel's token, which is not. GitHub never holds one as a repository secret. Those CI needs go into environments that need the maintainer's approval, from S7 (#7) and P1 (#13).
+Every token and key is stored in the password manager with its scope written down, and fetched only when needed, never kept in a plain file. Three exceptions are in files on the server, which needs them to run: the `age` cluster key and the heartbeat address, which are in the password manager too, and the tunnel's token, which is not. GitHub never holds one as a repository secret. Those CI needs go into environments that need the maintainer's approval, from S7 (#7) and P1 (#13).
 
 | Name | Scope | Where it lives | Used from |
 |---|---|---|---|
@@ -40,6 +40,7 @@ Every token and key is stored in the password manager with its scope written dow
 | R2 `state` read-write | Reads and writes the `state` bucket | Password manager; the `infra-apply` environment (maintainer's approval) from S7 (#7) | `task apply`; the `apply` workflow from S7 (#7) |
 | R2 `state-local` | The `state-local` bucket (`tunnel` stack) | Password manager only: it never leaves it | Maintainer's machine only |
 | Tunnel token | Connects a machine as the server's end of the tunnel | The server, in a file that only root reads: systemd gives `cloudflared` a copy while it runs. The script given to OVH holds an earlier one, replaced as soon as the server is identified ([ADR 0001](docs/adr/0001-bootstrap.md)) | The server |
+| Heartbeat address | Tells the dead man's switch that a run of `ansible-pull` succeeded. Whoever holds it can hide that the runs stopped, and has no right on the server | Password manager; the server, in a file that only root reads | The server, after each run that succeeds |
 | age cluster key | Decrypts the cluster's secrets in Git (C1, #8) | Password manager; the server, in a file that only root reads, sent over SSH by `task rebuild` (#4) once the server is identified, never in the script given to OVH ([ADR 0001](docs/adr/0001-bootstrap.md)) | The server |
 | age personal key | Edits the secrets in Git | Password manager, fetched only while editing through `SOPS_AGE_KEY_CMD` (SOPS 3.10 or later), never in a file | Maintainer's machine |
 | age recovery-test key | Decrypts the test-only secrets of the `recovery-test` overlay, never production's | Password manager; the `recovery-test` environment, limited to `main`, from P1 (#13) | `task recovery-test`; the scheduled recovery test (P1, #13) |

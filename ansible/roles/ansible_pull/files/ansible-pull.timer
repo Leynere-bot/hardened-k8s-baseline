@@ -1,0 +1,8 @@
+# No [Install] section: only ansible-pull.path starts it, once the rebuild is
+# finished.
+[Unit]
+Description=Apply the last signed commit of main every hour
+
+[Timer]
+# Not on the hour: an update restarts the server at 04:00 UTC, and would cut a run.
+OnCalendar=*:30

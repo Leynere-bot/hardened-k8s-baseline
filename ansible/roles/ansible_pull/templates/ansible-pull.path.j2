@@ -1,0 +1,12 @@
+# Starts the timer once the age key is there, at once or at the next boot. It also
+# starts it again when it is stopped alone. Stopping both is not enough while a run
+# is in progress: to pause the runs, see "The hourly run" in README.md.
+[Unit]
+Description=Wait for the age key, then apply the signed commits every hour
+
+[Path]
+PathExists={{ age_key_file }}
+Unit=ansible-pull.timer
+
+[Install]
+WantedBy=multi-user.target
