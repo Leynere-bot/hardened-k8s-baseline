@@ -3,14 +3,17 @@ Description=Load the firewall before the network starts
 DefaultDependencies=no
 Wants=network-pre.target
 After=systemd-modules-load.service local-fs.target
-Before=network-pre.target sysinit.target shutdown.target
+Before=network-pre.target systemd-networkd.service systemd-resolved.service sysinit.target shutdown.target
 Conflicts=shutdown.target
 
-# No ExecStop: stopping the service opens nothing.
+# No ExecStop: stopping the service opens nothing. But a stop or a restart does the
+# same to every service that requires it, cloudflared included: run nft instead.
 [Service]
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=/usr/sbin/nft -f /etc/firewall.nft
 
 [Install]
-WantedBy=sysinit.target
+# When the rules do not load, nothing that listens starts. Every ordinary service
+# requires sysinit.target. These two do not.
+RequiredBy=sysinit.target systemd-networkd.service systemd-resolved.service
